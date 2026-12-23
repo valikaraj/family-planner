@@ -139,7 +139,7 @@ function render(){
   const clocks=S.agenda.map(a=>{const p=P.find(x=>x.id===a.person);return `<div class="clock">${esc(p.name)}<b>${esc(a.localTime)}</b></div>`}).join('');
   const warn=S.demo?[]:[!S.features.email&&'Email is not connected yet, so reminders will not be sent.',!S.features.ai&&'AI is not connected yet, so use "Add task" instead of typing a sentence.'].filter(Boolean);
   $('#app').innerHTML=`
-  <header class="top"><h1><span>🌷</span>Family Planner</h1><div class="clocks">${clocks}</div></header>
+  <header class="top"><h1><span>🌷</span>Family Planner</h1><div class="clocks">${clocks}</div>${S.demo?'':'<button class="btn small ghost" id="logout">Log out</button>'}</header>
   ${S.demo?`<div class="banner demo"><b>Demo with a sample family.</b> Your changes stay in this browser only. No emails are sent, and the AI box shows a sample result. <button class="btn small ghost" id="reset">Reset demo</button> <a href="https://github.com/valikaraj/family-planner">View the code</a></div>`:''}
   ${warn.map(w=>`<div class="banner">${esc(w)}</div>`).join('')}
   ${P.length?`<section class="card ai" aria-label="Plan with AI">
@@ -152,6 +152,7 @@ function render(){
   ${P.length?`<button class="btn fab" id="add">+ Add task</button>`:''}`;
   document.querySelectorAll('.tab').forEach(b=>b.onclick=()=>{view=b.dataset.v;render()});
   if($('#aib')) $('#aib').onclick=aiPlan;
+  if($('#logout')) $('#logout').onclick=async()=>{await fetch('/api/logout');S=null;login()};
   if($('#reset')) $('#reset').onclick=()=>{localStorage.removeItem('pp-demo');DD=null;preview=null;refresh()};
   if($('#add')) $('#add').onclick=()=>editTask();
   if(!P.length){view='people'}
