@@ -54,9 +54,11 @@ async function checkPassword(pw: string, stored: string | null) {
   return kind === "pbkdf2" && !!stored && diff === 0;
 }
 const pwProblem = (pw: string) => pw.length < 8 ? "Use at least 8 characters for the password." : pw.length > 200 ? "That password is too long." : "";
-async function startSession(env: Env, email: string, familyId: string) {
+const normHandle = (s: unknown) => String(s || "").trim().toLowerCase().replace(/\s+/g, "-").slice(0, 40);
+const handleProblem = (h: string) => /^[a-z0-9][a-z0-9-]{2,29}$/.test(h) ? "" : "Family name: 3 to 30 letters, numbers or dashes, like raj-family.";
+async function startSession(env: Env, familyId: string) {
   const sid = secret();
-  await env.DB.prepare("INSERT INTO sessions (id_hash, email, family_id, expires_at) VALUES (?, ?, ?, ?)").bind(await sha(sid), email, familyId, Date.now() + 90 * DAY_MS).run();
+  await env.DB.prepare("INSERT INTO sessions (id_hash, email, family_id, expires_at) VALUES (?, ?, ?, ?)").bind(await sha(sid), familyId, familyId, Date.now() + 90 * DAY_MS).run();
   return json({ ok: true }, 200, { "set-cookie": `pps=${sid}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${90 * 86400}` });
 }
 
@@ -88,13 +90,13 @@ async function once(env: Env, key: string) {
 }
 
 /* ---------- sessions ---------- */
-interface Session { email: string; familyId: string; }
+interface Session { familyId: string; handle: string; }
 async function session(req: Request, env: Env): Promise<Session | null> {
   const c = /(?:^|;\s*)pps=([a-f0-9]{48})/.exec(req.headers.get("cookie") || "");
   if (!c) return null;
-  const r = await env.DB.prepare("SELECT email, family_id FROM sessions WHERE id_hash = ? AND expires_at > ?").bind(await sha(c[1]), Date.now())
-    .first<{ email: string; family_id: string }>();
-  return r ? { email: r.email, familyId: r.family_id } : null;
+  const r = await env.DB.prepare("SELECT s.family_id, f.handle FROM sessions s JOIN families f ON f.id = s.family_id WHERE s.id_hash = ? AND s.expires_at > ?").bind(await sha(c[1]), Date.now())
+    .first<{ family_id: string; handle: string }>();
+  return r ? { familyId: r.family_id, handle: r.handle } : null;
 }
 
 /* ---------- validation ---------- */
@@ -105,7 +107,7 @@ function cleanPerson(p: any, prev?: Person): Person | string {
   const relation = ["me", "parent", "family"].includes(p?.relation) ? p.relation : "family";
   const summaryHour = Number.isInteger(p?.summaryHour) && p.summaryHour >= -1 && p.summaryHour <= 23 ? p.summaryHour : 7;
   if (!name) return "Name is required.";
-  if (!isEmail(email)) return `${name}: please enter a valid email.`;
+  if (email && !isEmail(email)) return `${name}: please enter a valid email, or leave it empty.`;
   if (!validTz(tz)) return `${name}: unknown time zone "${tz}".`;
   const id = typeof p?.id === "string" && /^[a-z0-9-]{1,40}$/.test(p.id) ? p.id : uid();
   const sameEmail = prev && prev.email === email;
@@ -165,7 +167,7 @@ function agendaView(d: Data, now: Date, days = 7) {
 
 /* ---------- emails ---------- */
 const ICON: Record<string, string> = { medicine: "💊", doctor: "🩺", call: "📞", bills: "🧾", errand: "🛒", health: "🚶", other: "📝" };
-const canEmail = (p: Person) => !!p.confirmed && !p.unsubscribed;
+const canEmail = (p: Person) => !!p.email && !!p.confirmed && !p.unsubscribed;
 const linkFor = (origin: string, kind: "confirm" | "unsubscribe", fid: string, p: Person) => `${origin}/${kind}?t=${fid}.${p.id}.${p.token}`;
 
 async function sendLimited(env: Env, fid: string, fn: () => Promise<void>) {
@@ -266,69 +268,75 @@ export default {
       return json({ people: dd.people.map(publicPerson), tasks: dd.tasks, done, agenda: agendaView(dd, new Date()), features: { ai: true, email: false }, demo: true });
     }
 
-    if (route === "POST /api/auth/login") {                 // email + password
-      const email = normEmail(body?.email), pw = String(body?.password || "");
-      const ip = req.headers.get("cf-connecting-ip") || "unknown";
-      if ((await used(env, "pw:" + email, "fail")) >= 10 || (await used(env, "ip:" + ip, "fail")) >= 30)
-        return json({ error: "Too many wrong passwords. Use “Forgot password?” or try again tomorrow." }, 429);
-      const u = await env.DB.prepare("SELECT family_id, password_hash FROM users WHERE email = ?").bind(email).first<{ family_id: string; password_hash: string | null }>();
-      if (!(await checkPassword(pw, u?.password_hash ?? null)) || !u) {
-        await take(env, "pw:" + email, "fail", 1e9); await take(env, "ip:" + ip, "fail", 1e9);
-        return json({ error: u && !u.password_hash ? "No password is set for this account yet. Tap “Forgot password?” to set one." : "Wrong email or password." }, 401);
-      }
-      return startSession(env, email, u.family_id);
-    }
+    const ip = req.headers.get("cf-connecting-ip") || "unknown";
 
-    if (route === "POST /api/auth/start") {                 // email me a link to set my password (new account or forgot)
-      const email = normEmail(body?.email);
-      if (!isEmail(email)) return json({ error: "Please enter a valid email." }, 400);
-      const ip = req.headers.get("cf-connecting-ip") || "unknown";
-      if (!(await take(env, "login:" + email, "login", 4)) || !(await take(env, "ip:" + ip, "login", 12)))
-        return json({ error: "Too many emails today. Please use the newest link you received, or try tomorrow." }, 429);
-      const exists = await env.DB.prepare("SELECT 1 FROM users WHERE email = ?").bind(email).first();
-      if (!exists) {
-        const n = (await env.DB.prepare("SELECT COUNT(*) AS n FROM families").first<{ n: number }>())?.n ?? 0;
-        if (n >= num(env.MAX_FAMILIES, 50)) return json({ error: "Sign-ups are full right now. Please try again later." }, 503);
-      }
-      const token = secret();
-      await env.DB.prepare("INSERT INTO login_tokens (token_hash, email, expires_at) VALUES (?, ?, ?)").bind(await sha(token), email, Date.now() + 20 * 60000).run();
-      const link = `${origin}/signin?t=${token}`;
+    if (route === "POST /api/family/create") {              // new family: family name + password, no email needed
+      const handle = normHandle(body?.family), pw = String(body?.password || ""), name = String(body?.name || "").trim().slice(0, 40);
+      const badH = handleProblem(handle); if (badH) return json({ error: badH }, 400);
+      const badP = pwProblem(pw); if (badP) return json({ error: badP }, 400);
+      if (!name) return json({ error: "Please enter your name." }, 400);
+      if (await env.DB.prepare("SELECT 1 FROM families WHERE handle = ?").bind(handle).first()) return json({ error: `The family name “${handle}” is taken. Try another one.` }, 409);
+      const n = (await env.DB.prepare("SELECT COUNT(*) AS n FROM families").first<{ n: number }>())?.n ?? 0;
+      if (n >= num(env.MAX_FAMILIES, 50)) return json({ error: "Sign-ups are full right now. Please try again later." }, 503);
+      if (!(await take(env, "ip:" + ip, "signup", 5))) return json({ error: "Too many new planners from this network today. Try again tomorrow." }, 429);
+      const fid = uid(), now = Date.now();
+      const tz = validTz(String(body?.tz || "")) ? String(body.tz) : "UTC";
+      const me: Person = { id: uid(), name, email: "", tz, relation: "me", summaryHour: 7, token: secret() };
+      const d: Data = { ...emptyData(), people: [me] };
       try {
-        if (!(await take(env, "all", "email", num(env.EMAIL_GLOBAL_PER_DAY, 280)))) throw new Error("The planner's daily email limit is reached. Try again tomorrow.");
-        await sendMail(env, { name: email, email }, exists ? "Reset your Family Planner password" : "Set your Family Planner password",
-          layout(exists ? "Set a new password" : "Welcome to Family Planner!", `<p style="font-size:15px;line-height:1.55;margin:0">Tap the button to ${exists ? "choose a new password" : "choose a password and create your family planner"}. The link works once and expires in 20 minutes.</p><p style="font-size:14px;color:#8a7f8f">If you didn't ask for this, you can ignore this email. Your password stays the same.</p>`, link, undefined, exists ? "Set new password" : "Set my password"),
-          `Set your Family Planner password: ${link} (expires in 20 minutes)`);
-      } catch (e: any) { return json({ error: e?.message || "Could not send the email." }, 502); }
-      return json({ ok: true });
+        await env.DB.prepare("INSERT INTO families (id, owner_email, data, created_at, updated_at, handle, password_hash) VALUES (?, '', ?, ?, ?, ?, ?)")
+          .bind(fid, JSON.stringify(d), now, now, handle, await hashPassword(pw)).run();
+      } catch { return json({ error: `The family name “${handle}” is taken. Try another one.` }, 409); }
+      return startSession(env, fid);
     }
 
-    if (route === "POST /api/auth/finish") {                // the set-password page opened from the email
+    if (route === "POST /api/family/login") {               // family name + family password
+      const handle = normHandle(body?.family), pw = String(body?.password || "");
+      if ((await used(env, "fam:" + handle, "fail")) >= 10 || (await used(env, "ip:" + ip, "fail")) >= 30)
+        return json({ error: "Too many wrong passwords. Use “Forgot password?” or try again tomorrow." }, 429);
+      const f = await env.DB.prepare("SELECT id, password_hash FROM families WHERE handle = ?").bind(handle).first<{ id: string; password_hash: string | null }>();
+      if (!f || !(await checkPassword(pw, f.password_hash))) {
+        await take(env, "fam:" + handle, "fail", 1e9); await take(env, "ip:" + ip, "fail", 1e9);
+        return json({ error: "Wrong family name or password." }, 401);
+      }
+      return startSession(env, f.id);
+    }
+
+    if (route === "POST /api/family/forgot") {              // email a reset link to the family's confirmed people
+      const handle = normHandle(body?.family);
+      const generic = json({ ok: true, note: "If that family has someone with a confirmed email, we sent them a link to set a new password." });
+      if (!(await take(env, "fam:" + handle, "forgot", 3)) || !(await take(env, "ip:" + ip, "forgot", 10))) return json({ error: "Too many reset emails today. Try again tomorrow." }, 429);
+      const f = await env.DB.prepare("SELECT id FROM families WHERE handle = ?").bind(handle).first<{ id: string }>();
+      const d = f && (await loadFamily(env, f.id));
+      const to = d ? d.people.filter(canEmail) : [];
+      if (!f || !to.length) return generic;
+      const token = secret();
+      await env.DB.prepare("INSERT INTO login_tokens (token_hash, email, expires_at) VALUES (?, ?, ?)").bind(await sha(token), f.id, Date.now() + 30 * 60000).run();
+      const link = `${origin}/signin?t=${token}`;
+      for (const p of to) {
+        try {
+          await sendLimited(env, f.id, () => sendMail(env, p, "Reset your Family Planner password",
+            layout(`Hi ${p.name}!`, `<p style="font-size:15px;line-height:1.55;margin:0">Someone asked to reset the password for the family planner <b>${esc(handle)}</b>. Tap the button to choose a new family password. The link works once and expires in 30 minutes.</p><p style="font-size:14px;color:#8a7f8f">If nobody in your family asked for this, ignore this email. The password stays the same.</p>`, link, linkFor(origin, "unsubscribe", f.id, p), "Set a new password"),
+            `Reset the password for family planner ${handle}: ${link} (expires in 30 minutes)`));
+        } catch (e) { console.warn("reset email failed", e); }
+      }
+      return generic;
+    }
+
+    if (route === "POST /api/family/reset") {               // the set-new-password page opened from that email
       const token = String(body?.token || ""), pw = String(body?.password || "");
       if (!/^[a-f0-9]{48}$/.test(token)) return json({ error: "This link is not valid." }, 400);
       const bad = pwProblem(pw); if (bad) return json({ error: bad }, 400);
-      const h = await sha(token);
-      const row = await env.DB.prepare("DELETE FROM login_tokens WHERE token_hash = ? AND expires_at > ? RETURNING email").bind(h, Date.now()).first<{ email: string }>();
+      const row = await env.DB.prepare("DELETE FROM login_tokens WHERE token_hash = ? AND expires_at > ? RETURNING email AS fid").bind(await sha(token), Date.now()).first<{ fid: string }>();
       if (!row) return json({ error: "This link has expired or was already used. Please ask for a new one." }, 400);
-      const email = row.email, pwHash = await hashPassword(pw);
-      let user = await env.DB.prepare("SELECT family_id FROM users WHERE email = ?").bind(email).first<{ family_id: string }>();
-      if (!user) {                                          // first login: create a family with this person as "me"
-        const fid = uid(), now = Date.now();
-        const tz = validTz(String(body?.tz || "")) ? String(body.tz) : "UTC";
-        const me: Person = { id: uid(), name: email.split("@")[0].slice(0, 40), email, tz, relation: "me", summaryHour: 7, confirmed: true, token: secret() };
-        const d: Data = { ...emptyData(), people: [me] };
-        await env.DB.batch([
-          env.DB.prepare("INSERT INTO families (id, owner_email, data, created_at, updated_at) VALUES (?, ?, ?, ?, ?)").bind(fid, email, JSON.stringify(d), now, now),
-          env.DB.prepare("INSERT INTO users (email, family_id, created_at, password_hash) VALUES (?, ?, ?, ?)").bind(email, fid, now, pwHash),
-        ]);
-        user = { family_id: fid };
-      } else {                                              // password reset: new password, log out everywhere else
-        await env.DB.batch([
-          env.DB.prepare("UPDATE users SET password_hash = ? WHERE email = ?").bind(pwHash, email),
-          env.DB.prepare("DELETE FROM sessions WHERE email = ?").bind(email),
-          env.DB.prepare("DELETE FROM usage WHERE scope = ? AND kind = 'fail'").bind("pw:" + email),
-        ]);
-      }
-      return startSession(env, email, user.family_id);
+      const f = await env.DB.prepare("SELECT handle FROM families WHERE id = ?").bind(row.fid).first<{ handle: string }>();
+      if (!f) return json({ error: "This planner no longer exists." }, 400);
+      await env.DB.batch([
+        env.DB.prepare("UPDATE families SET password_hash = ? WHERE id = ?").bind(await hashPassword(pw), row.fid),
+        env.DB.prepare("DELETE FROM sessions WHERE family_id = ?").bind(row.fid),          // log out every device
+        env.DB.prepare("DELETE FROM usage WHERE scope = ? AND kind = 'fail'").bind("fam:" + f.handle),
+      ]);
+      return startSession(env, row.fid);
     }
 
     if (route === "POST /api/person-link") {                // confirm or unsubscribe from an email link
@@ -360,7 +368,7 @@ export default {
       case "GET /api/state":
         return json({
           people: d.people.map(publicPerson), tasks: d.tasks, agenda: agendaView(d, now),
-          account: { email: s.email, aiLeft: Math.max(0, num(env.AI_PER_DAY, 20) - (await used(env, s.familyId, "ai"))) },
+          account: { family: s.handle, aiLeft: Math.max(0, num(env.AI_PER_DAY, 20) - (await used(env, s.familyId, "ai"))) },
           features: { ai: !!env.ANTHROPIC_API_KEY, email: !!(env.BREVO_API_KEY && env.SENDER_EMAIL) },
         });
 
@@ -370,15 +378,14 @@ export default {
         const list = incoming.map((p: any) => cleanPerson(p, d.people.find(x => x.id === p?.id)));
         const bad = list.find((x: any) => typeof x === "string"); if (bad) return json({ error: bad }, 400);
         const people = list as Person[];
-        if (!people.some(p => p.email === s.email)) return json({ error: `Keep yourself (${s.email}) in the list.` }, 400);
-        for (const p of people) if (p.email === s.email) p.confirmed = true;   // the account owner proved this email at login
+        if (!people.length) return json({ error: "Keep at least one person." }, 400);
         d.people = people;
         const ids = new Set(people.map(p => p.id));
         d.tasks = d.tasks.filter(t => ids.has(t.forPerson)).map(t => ({ ...t, notify: t.notify.filter(i => ids.has(i)) }));
-        const owner = people.find(p => p.email === s.email)!.name;
+        const owner = (people.find(p => p.relation === "me") || people[0]).name;
         const invited: string[] = [], failed: string[] = [];
         for (const p of people) {
-          if (p.confirmed || p.unsubscribed || p.invitedDay === today()) continue;
+          if (!p.email || p.confirmed || p.unsubscribed || p.invitedDay === today()) continue;
           try { await sendInvite(env, origin, s.familyId, owner, p); p.invitedDay = today(); invited.push(p.name); }
           catch (e: any) { failed.push(`${p.name}: ${e?.message || "email failed"}`); }
         }
@@ -417,12 +424,19 @@ export default {
           return json({ ok: true });
         } catch (e: any) { return json({ error: e?.message || "Email failed." }, 502); }
       }
+      case "POST /api/family/password": {
+        const f = await env.DB.prepare("SELECT password_hash FROM families WHERE id = ?").bind(s.familyId).first<{ password_hash: string | null }>();
+        if (!(await checkPassword(String(body?.current || ""), f?.password_hash ?? null))) return json({ error: "The current password is wrong." }, 400);
+        const bad = pwProblem(String(body?.password || "")); if (bad) return json({ error: bad }, 400);
+        await env.DB.prepare("UPDATE families SET password_hash = ? WHERE id = ?").bind(await hashPassword(String(body.password)), s.familyId).run();
+        return json({ ok: true });
+      }
       case "POST /api/account/delete": {
-        if (body?.confirm !== s.email) return json({ error: "Type your email to confirm." }, 400);
+        if (normHandle(body?.confirm) !== s.handle) return json({ error: "Type your family name to confirm." }, 400);
         await env.DB.batch([
           env.DB.prepare("DELETE FROM families WHERE id = ?").bind(s.familyId),
-          env.DB.prepare("DELETE FROM users WHERE email = ?").bind(s.email),
-          env.DB.prepare("DELETE FROM sessions WHERE email = ?").bind(s.email),
+          env.DB.prepare("DELETE FROM users WHERE family_id = ?").bind(s.familyId),
+          env.DB.prepare("DELETE FROM sessions WHERE family_id = ?").bind(s.familyId),
           env.DB.prepare("DELETE FROM sent WHERE key LIKE ?").bind(`%:${s.familyId}:%`),
         ]);
         return json({ ok: true }, 200, { "set-cookie": "pps=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0" });

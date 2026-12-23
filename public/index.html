@@ -85,7 +85,7 @@ async function api(path,body,method){
   if(DEMO) return demoApi(path,body);
   const r=await fetch(path,{method:method||(body?'POST':'GET'),headers:body?{'content-type':'application/json'}:{},body:body?JSON.stringify(body):undefined});
   const j=await r.json().catch(()=>({}));
-  if(r.status===401&&j.error==='login'&&!path.startsWith('/api/auth/')){login();throw new Error('login')}
+  if(r.status===401&&j.error==='login'&&!path.startsWith('/api/family/')){login();throw new Error('login')}
   if(!r.ok) throw new Error(j.error||'Something went wrong');
   return j;
 }
@@ -131,32 +131,42 @@ const PRIVACY=`<details class="hint" style="margin-top:14px;text-align:left"><su
 function login(msg){
   history.replaceState(null,'','/');
   $('#app').innerHTML=`<div class="login card"><h1>🌷 Family Planner</h1><p class="hint">${msg?esc(msg):'Plan reminders for your family across time zones.'}</p>
-  <form id="lf"><input id="em" type="email" autocomplete="email" aria-label="Email" placeholder="Email" required><input id="pw" type="password" autocomplete="current-password" aria-label="Password" placeholder="Password" required style="margin-top:0"><button class="btn" style="width:100%">Log in</button></form>
-  <div class="row" style="justify-content:space-between;margin-top:12px"><button class="btn small ghost" id="forgot">Forgot password?</button><button class="btn small ghost" id="new">New here? Create account</button></div>
+  <form id="lf" style="margin-top:14px"><input id="fam" autocomplete="username" aria-label="Family name" placeholder="Family name" required style="border:2px solid var(--line);border-radius:14px;padding:12px;background:var(--bg);font-size:18px;text-align:center;width:100%;margin:0 0 10px"><input id="pw" type="password" autocomplete="current-password" aria-label="Family password" placeholder="Family password" required style="border:2px solid var(--line);border-radius:14px;padding:12px;background:var(--bg);font-size:18px;text-align:center;width:100%;margin:0 0 10px"><button class="btn" style="width:100%">Log in</button></form>
+  <div class="row" style="justify-content:space-between;margin-top:12px"><button class="btn small ghost" id="forgot">Forgot password?</button><button class="btn small ghost" id="new">New? Create a family planner</button></div>
   <p class="hint">Just looking? <a href="/demo" style="color:var(--acc)">Try the demo</a></p>${PRIVACY}</div>`;
   $('#lf').onsubmit=async e=>{e.preventDefault();const b=$('#lf button');b.disabled=true;
-    try{await api('/api/auth/login',{email:$('#em').value,password:$('#pw').value});await refresh()}catch(er){toast(er.message);b.disabled=false}};
-  $('#forgot').onclick=()=>emailLink('forgot',$('#em').value);
-  $('#new').onclick=()=>emailLink('new',$('#em').value);
-  $('#em').focus();
+    try{await api('/api/family/login',{family:$('#fam').value,password:$('#pw').value});await refresh()}catch(er){toast(er.message);b.disabled=false}};
+  $('#forgot').onclick=()=>forgotPage($('#fam').value);
+  $('#new').onclick=()=>createPage();
+  $('#fam').focus();
 }
-function emailLink(kind,val){
-  $('#app').innerHTML=`<div class="login card"><h1>🌷 Family Planner</h1><p class="hint">${kind==='new'?'Enter your email. We’ll send you a link to set your password and create your family planner.':'Enter your email. We’ll send you a link to set a new password.'}</p>
-  <form id="lf"><input id="em" type="email" autocomplete="email" aria-label="Email" placeholder="you@example.com" value="${esc(val||'')}" required><button class="btn" style="width:100%">Email me the link</button></form>
-  <p class="hint"><a href="/" id="back" style="color:var(--acc)">Back to log in</a></p>${kind==='new'?PRIVACY:''}</div>`;
+function createPage(){
+  $('#app').innerHTML=`<div class="login card"><h1>🌷 New family planner</h1><p class="hint">Pick a family name and a family password. Everyone in your family can log in with these two.</p>
+  <form id="cf" style="margin-top:14px"><input id="fam" autocomplete="username" aria-label="Family name" placeholder="Family name, e.g. raj-family" required style="border:2px solid var(--line);border-radius:14px;padding:12px;background:var(--bg);font-size:18px;text-align:center;width:100%;margin:0 0 10px"><input id="nm" autocomplete="given-name" aria-label="Your name" placeholder="Your name" required style="border:2px solid var(--line);border-radius:14px;padding:12px;background:var(--bg);font-size:18px;text-align:center;width:100%;margin:0 0 10px">
+  <input id="p1" type="password" autocomplete="new-password" minlength="8" aria-label="Family password" placeholder="Family password (8+ characters)" required style="border:2px solid var(--line);border-radius:14px;padding:12px;background:var(--bg);font-size:18px;text-align:center;width:100%;margin:0 0 10px"><input id="p2" type="password" autocomplete="new-password" minlength="8" aria-label="Type it again" placeholder="Type it again" required style="border:2px solid var(--line);border-radius:14px;padding:12px;background:var(--bg);font-size:18px;text-align:center;width:100%;margin:0 0 10px">
+  <button class="btn" style="width:100%">Create planner</button></form>
+  <p class="hint"><a href="/" id="back" style="color:var(--acc)">Back to log in</a></p>${PRIVACY}</div>`;
   $('#back').onclick=e=>{e.preventDefault();login()};
-  $('#lf').onsubmit=async e=>{e.preventDefault();const b=$('#lf button');b.disabled=true;const em=$('#em').value;
-    try{await api('/api/auth/start',{email:em});$('#lf').outerHTML=`<p style="font-size:17px">📬 Check your inbox for <b>${esc(em)}</b>.</p><p class="hint">Open the email and tap the button to set your password. The link works once and expires in 20 minutes. Look in Spam or Promotions if it isn't there.</p>`}
-    catch(er){toast(er.message);b.disabled=false}};
-  $('#em').focus();
+  $('#cf').onsubmit=async e=>{e.preventDefault();if($('#p1').value!==$('#p2').value)return toast('The two passwords are different.');const b=$('#cf button');b.disabled=true;
+    try{await api('/api/family/create',{family:$('#fam').value,name:$('#nm').value,password:$('#p1').value,tz:Intl.DateTimeFormat().resolvedOptions().timeZone});view='people';await refresh();toast('Planner created ✓ Add your family and their emails here.')}catch(er){toast(er.message);b.disabled=false}};
+  $('#fam').focus();
+}
+function forgotPage(val){
+  $('#app').innerHTML=`<div class="login card"><h1>🌷 Forgot password</h1><p class="hint">Enter your family name. We'll email a reset link to the people in that planner who confirmed their email.</p>
+  <form id="ff" style="margin-top:14px"><input id="fam" aria-label="Family name" placeholder="Family name" value="${esc(val||'')}" required style="border:2px solid var(--line);border-radius:14px;padding:12px;background:var(--bg);font-size:18px;text-align:center;width:100%;margin:0 0 10px"><button class="btn" style="width:100%">Email a reset link</button></form>
+  <p class="hint"><a href="/" id="back" style="color:var(--acc)">Back to log in</a></p></div>`;
+  $('#back').onclick=e=>{e.preventDefault();login()};
+  $('#ff').onsubmit=async e=>{e.preventDefault();const b=$('#ff button');b.disabled=true;
+    try{const r=await api('/api/family/forgot',{family:$('#fam').value});$('#ff').outerHTML=`<p style="font-size:16px">📬 ${esc(r.note)}</p><p class="hint">Check Spam or Promotions too.</p>`}catch(er){toast(er.message);b.disabled=false}};
+  $('#fam').focus();
 }
 async function signinPage(){
   const tok=new URLSearchParams(location.search).get('t')||'';
-  $('#app').innerHTML=`<div class="login card"><h1>🌷 Family Planner</h1><p class="hint">Choose your password (at least 8 characters).</p>
-  <form id="sp"><input id="p1" type="password" autocomplete="new-password" aria-label="New password" placeholder="New password" minlength="8" required><input id="p2" type="password" autocomplete="new-password" aria-label="Type it again" placeholder="Type it again" minlength="8" required style="margin-top:0"><button class="btn" style="width:100%">Save password and log in</button></form></div>`;
+  $('#app').innerHTML=`<div class="login card"><h1>🌷 New family password</h1><p class="hint">Choose a new family password (at least 8 characters). Tell your family the new one.</p>
+  <form id="sp" style="margin-top:14px"><input id="p1" type="password" autocomplete="new-password" minlength="8" aria-label="New password" placeholder="New family password" required style="border:2px solid var(--line);border-radius:14px;padding:12px;background:var(--bg);font-size:18px;text-align:center;width:100%;margin:0 0 10px"><input id="p2" type="password" autocomplete="new-password" minlength="8" aria-label="Type it again" placeholder="Type it again" required style="border:2px solid var(--line);border-radius:14px;padding:12px;background:var(--bg);font-size:18px;text-align:center;width:100%;margin:0 0 10px"><button class="btn" style="width:100%">Save and log in</button></form></div>`;
   $('#sp').onsubmit=async e=>{e.preventDefault();if($('#p1').value!==$('#p2').value)return toast('The two passwords are different.');const b=$('#sp button');b.disabled=true;
-    try{await api('/api/auth/finish',{token:tok,password:$('#p1').value,tz:Intl.DateTimeFormat().resolvedOptions().timeZone});history.replaceState(null,'','/');toast('Password saved ✓');await refresh()}
-    catch(er){if(/expired|not valid/.test(er.message))login(er.message);else{toast(er.message);b.disabled=false}}};
+    try{await api('/api/family/reset',{token:tok,password:$('#p1').value});history.replaceState(null,'','/');toast('New password saved ✓');await refresh()}
+    catch(er){if(/expired|not valid|no longer/.test(er.message))login(er.message);else{toast(er.message);b.disabled=false}}};
   $('#p1').focus();
 }
 async function personLinkPage(action){
@@ -229,25 +239,27 @@ const TZS=(Intl.supportedValuesOf?Intl.supportedValuesOf('timeZone'):['UTC','Ame
 function personForm(p,i){
   return `<div class="person" data-i="${i}"><div class="grid">
    <label class="f">Name<input name="name" value="${esc(p.name)}" required></label>
-   <label class="f">Email<input name="email" type="email" value="${esc(p.email)}" required></label>
+   <label class="f">Email (for reminders)<input name="email" type="email" value="${esc(p.email)}" placeholder="optional"></label>
    <label class="f">Who<select name="relation">${[['me','Me'],['parent','Parent'],['family','Other family']].map(([v,l])=>`<option value="${v}" ${p.relation===v?'selected':''}>${l}</option>`).join('')}</select></label>
    <label class="f">Time zone<input name="tz" list="tzl" value="${esc(p.tz)}" required></label>
    <label class="f">Morning plan email<select name="summaryHour"><option value="-1">Off</option>${Array.from({length:24},(_,h)=>`<option value="${h}" ${p.summaryHour===h?'selected':''}>${(h%12||12)}:00 ${h<12?'AM':'PM'}</option>`).join('')}</select></label>
-  </div>${p.id&&!S.demo?`<p class="hint" style="margin:8px 0 0">${p.email===S.account.email?'✅ This is you':p.unsubscribed?'🔕 Turned emails off':p.confirmed?'✅ Confirmed, gets emails':'⏳ Invitation sent, waiting for them to confirm'}</p>`:''}<div class="row" style="margin-top:10px">${p.id&&(S.demo||(p.confirmed&&!p.unsubscribed))?`<button class="btn small ghost" data-test="${p.id}">Send test email</button><button class="btn small ghost" data-morn="${p.id}">Send today's plan</button>`:''}<button class="btn small ghost" data-rm="${i}">Remove</button></div></div>`;
+  </div>${p.id&&!S.demo?`<p class="hint" style="margin:8px 0 0">${!p.email?'📭 No email, so no reminders':p.unsubscribed?'🔕 Turned emails off':p.confirmed?'✅ Confirmed, gets emails':'⏳ Invitation sent, waiting for them to confirm'}</p>`:''}<div class="row" style="margin-top:10px">${p.id&&(S.demo||(p.confirmed&&!p.unsubscribed))?`<button class="btn small ghost" data-test="${p.id}">Send test email</button><button class="btn small ghost" data-morn="${p.id}">Send today's plan</button>`:''}<button class="btn small ghost" data-rm="${i}">Remove</button></div></div>`;
 }
 function renderPeople(){
   const list=S.people.length?S.people:[{name:'',email:'',relation:'me',tz:Intl.DateTimeFormat().resolvedOptions().timeZone,summaryHour:7},{name:'Mom',email:'',relation:'parent',tz:'Asia/Kolkata',summaryHour:7}];
   $('#main').innerHTML=`<div class="card"><h2 style="font-size:20px">People</h2><p class="hint">Add yourself and your parents. Each person gets reminder emails in their own time zone.</p>
    <form id="pf">${list.map(personForm).join('')}<datalist id="tzl">${TZS.map(z=>`<option value="${z}">`).join('')}</datalist>
    <div class="row"><button type="button" class="btn ghost" id="addp">+ Add person</button><button class="btn">Save people</button></div></form>
-   <p class="hint" style="margin-top:14px">${S.demo?'':'When you save, each new person gets one email asking them to confirm. Nothing else is sent to them until they say yes. '}Tip: the first email may land in Spam or Promotions. Ask your parents to mark it “Not spam” so reminders reach the inbox.</p></div>
-   ${S.demo?'':`<div class="card"><h2 style="font-size:20px">Your account</h2><p class="hint">Logged in as <b>${esc(S.account.email)}</b> · AI requests left today: ${S.account.aiLeft}</p>${PRIVACY}
-   <details style="margin-top:10px"><summary class="hint">Delete my account</summary><p class="hint">This deletes your planner, everyone in it and all tasks. It can't be undone. Type your email to confirm.</p>
-   <form id="delf" class="row"><input id="delc" type="email" style="flex:1;border:2px solid var(--line);border-radius:12px;padding:9px 10px;background:var(--bg);min-height:44px"><button class="btn">Delete everything</button></form></details></div>`}`;
+   <p class="hint" style="margin-top:14px">${S.demo?'':'Email is optional. When you save, each new person with an email gets one email asking them to confirm. Nothing else is sent to them until they say yes. '}Tip: the first email may land in Spam or Promotions. Ask your parents to mark it “Not spam” so reminders reach the inbox.</p></div>
+   ${S.demo?'':`<div class="card"><h2 style="font-size:20px">Your account</h2><p class="hint">Family name: <b>${esc(S.account.family)}</b> · AI requests left today: ${S.account.aiLeft}</p>
+   <details style="margin-top:10px"><summary class="hint">Change family password</summary><form id="cpf" class="grid" style="margin-top:8px"><label class="f">Current password<input id="cp0" type="password" autocomplete="current-password" required></label><label class="f">New password<input id="cp1" type="password" autocomplete="new-password" minlength="8" required></label><div class="row" style="align-items:end"><button class="btn">Change password</button></div></form></details>${PRIVACY}
+   <details style="margin-top:10px"><summary class="hint">Delete my account</summary><p class="hint">This deletes your planner, everyone in it and all tasks. It can't be undone. Type your family name to confirm.</p>
+   <form id="delf" class="row"><input id="delc" style="flex:1;border:2px solid var(--line);border-radius:12px;padding:9px 10px;background:var(--bg);min-height:44px"><button class="btn">Delete everything</button></form></details></div>`}`;
   const collect=()=>[...document.querySelectorAll('.person')].map((el,i)=>{const g=n=>el.querySelector(`[name=${n}]`).value.trim();return{id:(S.people[i]||{}).id,name:g('name'),email:g('email'),relation:g('relation'),tz:g('tz'),summaryHour:+g('summaryHour')}});
   $('#addp').onclick=()=>{S.people=collect();S.people.push({name:'',email:'',relation:'parent',tz:'Asia/Kolkata',summaryHour:7});renderPeople()};
   document.querySelectorAll('[data-rm]').forEach(b=>b.onclick=()=>{const l=collect();l.splice(+b.dataset.rm,1);S.people=l;renderPeople()});
   $('#pf').onsubmit=async e=>{e.preventDefault();try{const r=await api('/api/people',{people:collect()},'PUT');toast(r.failed&&r.failed.length?'Saved, but: '+r.failed.join('; '):r.invited&&r.invited.length?'Saved ✓ Invitation sent to '+r.invited.join(', '):'Saved ✓');await refresh();view='today';render()}catch(er){toast(er.message)}};
+  if($('#cpf')) $('#cpf').onsubmit=async e=>{e.preventDefault();try{await api('/api/family/password',{current:$('#cp0').value,password:$('#cp1').value});$('#cpf').reset();toast('Password changed ✓ Tell your family the new one.')}catch(er){toast(er.message)}};
   if($('#delf')) $('#delf').onsubmit=async e=>{e.preventDefault();if(!confirm('Delete your planner and all its data?'))return;try{await api('/api/account/delete',{confirm:$('#delc').value.trim().toLowerCase()});S=null;login('Your account and all its data were deleted.')}catch(er){toast(er.message)}};
   document.querySelectorAll('[data-test],[data-morn]').forEach(b=>b.onclick=async()=>{b.disabled=true;try{await api('/api/test-email',{personId:b.dataset.test||b.dataset.morn,kind:b.dataset.morn?'morning':'test'});toast('Email sent ✓ (check Spam too)')}catch(e){toast(e.message)}b.disabled=false});
 }
