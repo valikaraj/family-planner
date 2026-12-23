@@ -1,0 +1,146 @@
+// Time-zone aware scheduling. Pure functions, no I/O, so they can be tested with plain Node.
+
+export type Relation = "me" | "parent" | "family";
+
+export interface Person {
+  id: string;
+  name: string;
+  email: string;
+  tz: string;            // IANA time zone, e.g. "Asia/Kolkata"
+  relation: Relation;
+  summaryHour: number;   // local hour for the morning plan email (0-23), -1 = off
+}
+
+export type Repeat =
+  | { type: "once"; date: string }          // YYYY-MM-DD in the task's time zone
+  | { type: "daily" }
+  | { type: "weekly"; days: number[] };     // 0 = Sunday ... 6 = Saturday
+
+export interface Task {
+  id: string;
+  title: string;
+  notes: string;
+  forPerson: string;     // whose day/time zone the time is in
+  time: string;          // HH:MM in forPerson's time zone
+  repeat: Repeat;
+  remindBefore: number;  // minutes before the time to send the reminder
+  notify: string[];      // person ids who get the reminder email
+  category: Category;
+  active: boolean;
+}
+
+export type Category = "medicine" | "doctor" | "call" | "bills" | "errand" | "health" | "other";
+
+export interface Data {
+  people: Person[];
+  tasks: Task[];
+  done: Record<string, true>;   // `${taskId}|${YYYY-MM-DD}`
+}
+
+export interface Occurrence {
+  task: Task;
+  ymd: string;           // date in the task's own time zone
+  at: Date;              // the task time, as an instant
+  remindAt: Date;
+}
+
+const pad = (n: number) => String(n).padStart(2, "0");
+
+/** Calendar parts of an instant as seen in a time zone. */
+export function zoned(at: Date, tz: string) {
+  const f = new Intl.DateTimeFormat("en-US", {
+    timeZone: tz, hourCycle: "h23",
+    year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", weekday: "short",
+  });
+  const p: Record<string, string> = {};
+  for (const part of f.formatToParts(at)) p[part.type] = part.value;
+  const y = +p.year, m = +p.month, d = +p.day;
+  return {
+    y, m, d, h: +p.hour, mi: +p.minute,
+    weekday: ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].indexOf(p.weekday),
+    ymd: `${y}-${pad(m)}-${pad(d)}`,
+  };
+}
+
+/** The instant when the wall clock in `tz` shows y-m-d h:mi. */
+export function localToUtc(y: number, m: number, d: number, h: number, mi: number, tz: string): Date {
+  const want = Date.UTC(y, m - 1, d, h, mi);
+  let guess = want;
+  for (let i = 0; i < 3; i++) {            // converges in 1-2 steps, also across DST changes
+    const z = zoned(new Date(guess), tz);
+    const seen = Date.UTC(z.y, z.m - 1, z.d, z.h, z.mi);
+    if (seen === want) break;
+    guess += want - seen;
+  }
+  return new Date(guess);
+}
+
+export function addDays(ymd: string, n: number): string {
+  const [y, m, d] = ymd.split("-").map(Number);
+  const t = new Date(Date.UTC(y, m - 1, d + n));
+  return `${t.getUTCFullYear()}-${pad(t.getUTCMonth() + 1)}-${pad(t.getUTCDate())}`;
+}
+
+const weekdayOf = (ymd: string) => { const [y, m, d] = ymd.split("-").map(Number); return new Date(Date.UTC(y, m - 1, d)).getUTCDay(); };
+
+export function occursOn(task: Task, ymd: string): boolean {
+  if (!task.active) return false;
+  const r = task.repeat;
+  if (r.type === "once") return r.date === ymd;
+  if (r.type === "daily") return true;
+  return r.days.includes(weekdayOf(ymd));
+}
+
+export function tzOf(task: Task, people: Person[]): string {
+  return people.find(p => p.id === task.forPerson)?.tz ?? "UTC";
+}
+
+/** Every occurrence whose task time falls between `from` and `to`. */
+export function occurrencesBetween(data: Data, from: Date, to: Date): Occurrence[] {
+  const out: Occurrence[] = [];
+  for (const task of data.tasks) {
+    const tz = tzOf(task, data.people);
+    const [h, mi] = task.time.split(":").map(Number);
+    let ymd = addDays(zoned(from, tz).ymd, -1);
+    const last = addDays(zoned(to, tz).ymd, 1);
+    for (let guard = 0; ymd <= last && guard < 400; guard++, ymd = addDays(ymd, 1)) {
+      if (!occursOn(task, ymd)) continue;
+      const [y, m, d] = ymd.split("-").map(Number);
+      const at = localToUtc(y, m, d, h, mi, tz);
+      if (at < from || at >= to) continue;
+      out.push({ task, ymd, at, remindAt: new Date(at.getTime() - task.remindBefore * 60000) });
+    }
+  }
+  return out.sort((a, b) => a.at.getTime() - b.at.getTime());
+}
+
+/** Reminders whose send time is in (now - windowMs, now]. The caller removes ones already sent. */
+export function dueReminders(data: Data, now: Date, windowMs: number): Occurrence[] {
+  const maxBefore = Math.max(0, ...data.tasks.map(t => t.remindBefore)) * 60000;
+  return occurrencesBetween(data, new Date(now.getTime() - windowMs), new Date(now.getTime() + maxBefore + 60000))
+    .filter(o => o.remindAt.getTime() <= now.getTime() && o.remindAt.getTime() > now.getTime() - windowMs);
+}
+
+/** A person's day (in their own time zone): tasks they are notified about or that are for them. */
+export function agendaFor(data: Data, person: Person, ymd: string): Occurrence[] {
+  const [y, m, d] = ymd.split("-").map(Number);
+  const start = localToUtc(y, m, d, 0, 0, person.tz);
+  const end = localToUtc(...(addDays(ymd, 1).split("-").map(Number) as [number, number, number]), 0, 0, person.tz);
+  return occurrencesBetween(data, start, end)
+    .filter(o => o.task.forPerson === person.id || o.task.notify.includes(person.id));
+}
+
+export function fmtTime(at: Date, tz: string): string {
+  return new Intl.DateTimeFormat("en-US", { timeZone: tz, hour: "numeric", minute: "2-digit" }).format(at);
+}
+
+export function fmtDay(ymd: string): string {
+  const [y, m, d] = ymd.split("-").map(Number);
+  return new Intl.DateTimeFormat("en-US", { timeZone: "UTC", weekday: "long", month: "long", day: "numeric" }).format(new Date(Date.UTC(y, m - 1, d)));
+}
+
+export function validTz(tz: string): boolean {
+  try { new Intl.DateTimeFormat("en-US", { timeZone: tz }); return true; } catch { return false; }
+}
+
+export function emptyData(): Data { return { people: [], tasks: [], done: {} }; }

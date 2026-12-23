@@ -1,0 +1,25 @@
+name = "parent-planner"
+main = "src/index.ts"
+compatibility_date = "2026-12-01"
+compatibility_flags = ["nodejs_compat"]
+
+# The planner web page (public/) is served by the same Worker.
+[assets]
+directory = "./public"
+binding = "ASSETS"
+
+# Checks every minute for reminders that are due.
+[triggers]
+crons = ["* * * * *"]
+
+# Tasks, people and the "already sent" log live here.
+# `npm run setup` fills in the id after creating the namespace.
+[[kv_namespaces]]
+binding = "PLANNER"
+id = "31199f41c1b84a58b9bb5547caeb44f5"
+
+# Secrets (never in this file): set with `npx wrangler secret put NAME`
+#   APP_PASSCODE       passcode to open the planner
+#   ANTHROPIC_API_KEY  for AI task entry and the morning summary
+#   BREVO_API_KEY      for sending emails
+#   SENDER_EMAIL       the Brevo-verified address emails come from

@@ -1,0 +1,21 @@
+{
+  "name": "parent-planner",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Daily planner for supporting parents who live far away: time-zone aware tasks, AI task entry, email reminders and a morning plan.",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev --test-scheduled",
+    "deploy": "wrangler deploy",
+    "typecheck": "tsc --noEmit",
+    "test": "node --experimental-strip-types test/schedule.test.ts"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "latest"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "latest",
+    "typescript": "latest",
+    "wrangler": "latest"
+  }
+}
