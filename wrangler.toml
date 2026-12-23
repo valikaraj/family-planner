@@ -12,14 +12,20 @@ binding = "ASSETS"
 [triggers]
 crons = ["* * * * *"]
 
-# Tasks, people and the "already sent" log live here.
-# `npm run setup` fills in the id after creating the namespace.
-[[kv_namespaces]]
-binding = "PLANNER"
-id = "31199f41c1b84a58b9bb5547caeb44f5"
+# Accounts, families, sessions, the "already sent" log and usage limits.
+[[d1_databases]]
+binding = "DB"
+database_name = "planner-db"
+database_id = "7971375d-fec8-4a1c-82af-ef80b1cdb5cb"
+migrations_dir = "migrations"
+
+[vars]
+MAX_FAMILIES = "50"        # sign-ups close at this many families (keeps it inside free tiers)
+AI_PER_DAY = "20"          # AI requests per family per day
+EMAIL_PER_DAY = "40"       # reminder/morning emails per family per day
+EMAIL_GLOBAL_PER_DAY = "280" # all emails per day (Brevo free plan allows 300)
 
 # Secrets (never in this file): set with `npx wrangler secret put NAME`
-#   APP_PASSCODE       passcode to open the planner
 #   ANTHROPIC_API_KEY  for AI task entry and the morning summary
 #   BREVO_API_KEY      for sending emails
 #   SENDER_EMAIL       the Brevo-verified address emails come from

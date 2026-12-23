@@ -1,60 +1,95 @@
-// Family Planner: a Cloudflare Worker that serves the planner, stores it in KV,
-// and every minute emails the reminders and morning plans that are due.
+// Family Planner: a Cloudflare Worker that serves the planner, keeps every family's planner in D1,
+// signs people in with one-time email links, and every minute emails the reminders and morning plans that are due.
 import {
   type Data, type Person, type Task, type Occurrence, type Repeat,
-  addDays, agendaFor, dueReminders, emptyData, fmtDay, fmtTime, tzOf, validTz, zoned,
+  addDays, agendaFor, dueReminders, emptyData, fmtDay, fmtTime, validTz, zoned,
 } from "./schedule.ts";
 import { parseTasks, morningNote } from "./ai.ts";
 import { layout, row, sendMail, esc } from "./email.ts";
 
 export interface Env {
-  PLANNER: KVNamespace;
+  DB: D1Database;
   ASSETS: Fetcher;
-  APP_PASSCODE?: string;
   ANTHROPIC_API_KEY?: string;
   BREVO_API_KEY?: string;
   SENDER_EMAIL?: string;
-  APP_URL?: string;
+  MAX_FAMILIES?: string;
+  AI_PER_DAY?: string;
+  EMAIL_PER_DAY?: string;
+  EMAIL_GLOBAL_PER_DAY?: string;
+  DEV_PRINT_EMAILS?: string;
 }
 
-const DATA_KEY = "data";
-const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
-const uid = () => crypto.randomUUID().slice(0, 8);
-
-async function load(env: Env): Promise<Data> {
-  const d = await env.PLANNER.get<Data>(DATA_KEY, "json");
-  return d ? { ...emptyData(), ...d } : emptyData();
-}
-async function save(env: Env, d: Data) {
-  // keep only the last 45 days of check marks
-  const cutoff = addDays(new Date().toISOString().slice(0, 10), -45);
-  for (const k of Object.keys(d.done)) if (k.split("|")[1] < cutoff) delete d.done[k];
-  await env.PLANNER.put(DATA_KEY, JSON.stringify(d));
-}
-
-/* ---------- passcode login (cookie holds a hash of the passcode) ---------- */
+const DAY_MS = 86400000;
+const json = (body: unknown, status = 200, headers: Record<string, string> = {}) =>
+  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", "cache-control": "no-store", ...headers } });
+const uid = () => crypto.randomUUID().replace(/-/g, "").slice(0, 10);
+const secret = () => [...crypto.getRandomValues(new Uint8Array(24))].map(b => b.toString(16).padStart(2, "0")).join("");
+const today = () => new Date().toISOString().slice(0, 10);
+const num = (v: string | undefined, d: number) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : d);
+const normEmail = (s: unknown) => String(s || "").trim().toLowerCase().slice(0, 120);
+const isEmail = (s: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s);
 async function sha(s: string) {
   const b = await crypto.subtle.digest("SHA-256", new TextEncoder().encode("family-planner:" + s));
   return [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, "0")).join("");
 }
-function safeEq(a: string, b: string) { if (a.length !== b.length) return false; let r = 0; for (let i = 0; i < a.length; i++) r |= a.charCodeAt(i) ^ b.charCodeAt(i); return r === 0; }
-async function authed(req: Request, env: Env) {
-  if (!env.APP_PASSCODE) return false;
-  const c = /(?:^|;\s*)pp=([a-f0-9]{64})/.exec(req.headers.get("cookie") || "");
-  return !!c && safeEq(c[1], await sha(env.APP_PASSCODE));
+
+/* ---------- storage ---------- */
+async function loadFamily(env: Env, fid: string): Promise<Data | null> {
+  const r = await env.DB.prepare("SELECT data FROM families WHERE id = ?").bind(fid).first<{ data: string }>();
+  return r ? { ...emptyData(), ...JSON.parse(r.data) } : null;
+}
+async function saveFamily(env: Env, fid: string, d: Data) {
+  const cutoff = addDays(today(), -45);                 // keep 45 days of check marks
+  for (const k of Object.keys(d.done)) if (k.split("|")[1] < cutoff) delete d.done[k];
+  await env.DB.prepare("UPDATE families SET data = ?, updated_at = ? WHERE id = ?").bind(JSON.stringify(d), Date.now(), fid).run();
+}
+
+/** Adds one to a daily counter and says whether it is still within `limit`. */
+async function take(env: Env, scope: string, kind: string, limit: number): Promise<boolean> {
+  const r = await env.DB.prepare(
+    "INSERT INTO usage (scope, day, kind, count) VALUES (?, ?, ?, 1) ON CONFLICT (scope, day, kind) DO UPDATE SET count = count + 1 RETURNING count",
+  ).bind(scope, today(), kind).first<{ count: number }>();
+  return (r?.count ?? 1) <= limit;
+}
+async function used(env: Env, scope: string, kind: string) {
+  return (await env.DB.prepare("SELECT count FROM usage WHERE scope = ? AND day = ? AND kind = ?").bind(scope, today(), kind).first<{ count: number }>())?.count ?? 0;
+}
+/** Records a send once; false if this key was already sent. */
+async function once(env: Env, key: string) {
+  const r = await env.DB.prepare("INSERT OR IGNORE INTO sent (key, at) VALUES (?, ?)").bind(key, Date.now()).run();
+  return (r.meta.changes ?? 0) > 0;
+}
+
+/* ---------- sessions ---------- */
+interface Session { email: string; familyId: string; }
+async function session(req: Request, env: Env): Promise<Session | null> {
+  const c = /(?:^|;\s*)pps=([a-f0-9]{48})/.exec(req.headers.get("cookie") || "");
+  if (!c) return null;
+  const r = await env.DB.prepare("SELECT email, family_id FROM sessions WHERE id_hash = ? AND expires_at > ?").bind(await sha(c[1]), Date.now())
+    .first<{ email: string; family_id: string }>();
+  return r ? { email: r.email, familyId: r.family_id } : null;
 }
 
 /* ---------- validation ---------- */
-function cleanPerson(p: any): Person | string {
+function cleanPerson(p: any, prev?: Person): Person | string {
   const name = String(p?.name || "").trim().slice(0, 40);
-  const email = String(p?.email || "").trim().slice(0, 120);
+  const email = normEmail(p?.email);
   const tz = String(p?.tz || "").trim();
   const relation = ["me", "parent", "family"].includes(p?.relation) ? p.relation : "family";
   const summaryHour = Number.isInteger(p?.summaryHour) && p.summaryHour >= -1 && p.summaryHour <= 23 ? p.summaryHour : 7;
   if (!name) return "Name is required.";
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return `${name}: please enter a valid email.`;
+  if (!isEmail(email)) return `${name}: please enter a valid email.`;
   if (!validTz(tz)) return `${name}: unknown time zone "${tz}".`;
-  return { id: typeof p?.id === "string" && /^[a-z0-9-]{1,40}$/.test(p.id) ? p.id : uid(), name, email, tz, relation, summaryHour };
+  const id = typeof p?.id === "string" && /^[a-z0-9-]{1,40}$/.test(p.id) ? p.id : uid();
+  const sameEmail = prev && prev.email === email;
+  return {
+    id, name, email, tz, relation, summaryHour,
+    confirmed: sameEmail ? !!prev!.confirmed : false,
+    unsubscribed: sameEmail ? !!prev!.unsubscribed : false,
+    token: prev?.token || secret(),
+    invitedDay: sameEmail ? prev!.invitedDay : undefined,
+  };
 }
 function cleanTask(t: any, people: Person[]): Task | string {
   const ids = new Set(people.map(p => p.id));
@@ -77,15 +112,17 @@ function cleanTask(t: any, people: Person[]): Task | string {
     active: t?.active !== false,
   };
 }
+/** What the browser may see about a person (never the link token). */
+const publicPerson = ({ token, invitedDay, ...p }: Person) => p;
 
 /* ---------- agenda for the UI ---------- */
 function agendaView(d: Data, now: Date, days = 7) {
   return d.people.map(p => {
-    const today = zoned(now, p.tz).ymd;
+    const todayLocal = zoned(now, p.tz).ymd;
     return {
-      person: p.id, today, localTime: fmtTime(now, p.tz),
+      person: p.id, today: todayLocal, localTime: fmtTime(now, p.tz),
       days: Array.from({ length: days }, (_, i) => {
-        const ymd = addDays(today, i);
+        const ymd = addDays(todayLocal, i);
         return {
           ymd, label: fmtDay(ymd),
           items: agendaFor(d, p, ymd).map(o => ({
@@ -102,151 +139,255 @@ function agendaView(d: Data, now: Date, days = 7) {
 
 /* ---------- emails ---------- */
 const ICON: Record<string, string> = { medicine: "💊", doctor: "🩺", call: "📞", bills: "🧾", errand: "🛒", health: "🚶", other: "📝" };
+const canEmail = (p: Person) => !!p.confirmed && !p.unsubscribed;
+const linkFor = (origin: string, kind: "confirm" | "unsubscribe", fid: string, p: Person) => `${origin}/${kind}?t=${fid}.${p.id}.${p.token}`;
 
-async function sendReminder(env: Env, d: Data, o: Occurrence, to: Person) {
+async function sendLimited(env: Env, fid: string, fn: () => Promise<void>) {
+  if (!(await take(env, "all", "email", num(env.EMAIL_GLOBAL_PER_DAY, 280)))) throw new Error("The planner's daily email limit is reached. Try again tomorrow.");
+  if (!(await take(env, fid, "email", num(env.EMAIL_PER_DAY, 40)))) throw new Error("Your family's daily email limit is reached. Try again tomorrow.");
+  await fn();
+}
+
+async function sendReminder(env: Env, origin: string, fid: string, d: Data, o: Occurrence, to: Person) {
   const forP = d.people.find(p => p.id === o.task.forPerson)!;
   const when = fmtTime(o.at, to.tz) + (forP.tz !== to.tz ? ` your time (${fmtTime(o.at, forP.tz)} for ${forP.name})` : "");
   const lead = o.task.remindBefore ? `in ${o.task.remindBefore >= 60 ? Math.round(o.task.remindBefore / 60) + " hour(s)" : o.task.remindBefore + " min"}` : "now";
   const subject = `${ICON[o.task.category] || ""} ${o.task.title} · ${lead === "now" ? "now" : fmtTime(o.at, to.tz)}`.trim();
   const body = `<p style="font-size:16px;margin:0 0 8px">${esc(o.task.title)} is ${lead === "now" ? "due <b>now</b>" : `coming up <b>${esc(lead)}</b>`}.</p>
 <p style="margin:0;color:#5d5562">When: <b>${esc(when)}</b></p>${o.task.notes ? `<p style="margin:10px 0 0;color:#5d5562">${esc(o.task.notes)}</p>` : ""}`;
-  await sendMail(env, to, subject, layout(o.task.title, body, env.APP_URL || ""), `${o.task.title} — ${when}. ${o.task.notes}`);
+  await sendLimited(env, fid, () => sendMail(env, to, subject, layout(o.task.title, body, origin, linkFor(origin, "unsubscribe", fid, to)), `${o.task.title}: ${when}. ${o.task.notes}\n\nStop these emails: ${linkFor(origin, "unsubscribe", fid, to)}`));
 }
 
-async function sendMorning(env: Env, d: Data, p: Person, ymd: string) {
+async function sendMorning(env: Env, origin: string, fid: string, d: Data, p: Person, ymd: string) {
   const items = agendaFor(d, p, ymd);
   const lines = items.map(o => `${fmtTime(o.at, p.tz)} ${o.task.title}`);
   let note = "";
-  if (env.ANTHROPIC_API_KEY) { try { note = await morningNote(env.ANTHROPIC_API_KEY, p, lines); } catch (e) { console.warn("morning note failed", e); } }
+  if (env.ANTHROPIC_API_KEY && (await take(env, fid, "ai", num(env.AI_PER_DAY, 20) + 10))) {
+    try { note = await morningNote(env.ANTHROPIC_API_KEY, p, lines); } catch (e) { console.warn("morning note failed", e); }
+  }
   if (!note) note = items.length ? `You have ${items.length} thing${items.length > 1 ? "s" : ""} planned today.` : "Nothing is planned today. Enjoy the day!";
   const body = `<p style="margin:0 0 14px;font-size:15px;line-height:1.5">${esc(note)}</p>` +
-    (items.map(o => row(fmtTime(o.at, p.tz), `${ICON[o.task.category] || ""} ${o.task.title}`, o.task.notes)).join("") || "");
-  await sendMail(env, p, `☀️ ${p.name}'s plan for ${fmtDay(ymd)}`, layout(`Good morning, ${p.name}!`, body, env.APP_URL || ""), [note, ...lines].join("\n"));
+    items.map(o => row(fmtTime(o.at, p.tz), `${ICON[o.task.category] || ""} ${o.task.title}`, o.task.notes)).join("");
+  await sendLimited(env, fid, () => sendMail(env, p, `☀️ ${p.name}'s plan for ${fmtDay(ymd)}`, layout(`Good morning, ${p.name}!`, body, origin, linkFor(origin, "unsubscribe", fid, p)), [note, ...lines, "", "Stop these emails: " + linkFor(origin, "unsubscribe", fid, p)].join("\n")));
 }
 
+async function sendInvite(env: Env, origin: string, fid: string, owner: string, p: Person) {
+  const body = `<p style="font-size:15px;line-height:1.55;margin:0">${esc(owner)} added you to their Family Planner, so you can get reminders and a short morning plan by email.</p>
+<p style="font-size:15px;line-height:1.55">Nothing is sent until you agree. If you don't know this person, just ignore this email.</p>`;
+  await sendLimited(env, fid, () => sendMail(env, p, `${owner} added you to their Family Planner`, layout(`Hi ${p.name}!`, body, linkFor(origin, "confirm", fid, p), undefined, "Yes, send me reminders"), `${owner} added you to their Family Planner. Confirm: ${linkFor(origin, "confirm", fid, p)}`));
+}
+
+const ORIGIN = "https://parent-planner.parent-planner.workers.dev";
+
 async function runSchedule(env: Env, now: Date) {
-  const d = await load(env);
   const sent: string[] = [];
-  // reminders (window of 3 minutes tolerates a skipped cron run; the sent log prevents duplicates)
-  for (const o of dueReminders(d, now, 3 * 60000)) {
-    if (d.done[`${o.task.id}|${o.ymd}`]) continue;
-    for (const pid of o.task.notify) {
-      const to = d.people.find(p => p.id === pid); if (!to) continue;
-      const key = `sent:${o.task.id}:${o.ymd}:${pid}`;
-      if (await env.PLANNER.get(key)) continue;
-      await env.PLANNER.put(key, "1", { expirationTtl: 3 * 86400 });
-      try { await sendReminder(env, d, o, to); sent.push(key); } catch (e) { console.error("reminder failed", key, e); await env.PLANNER.delete(key); }
+  const fams = await env.DB.prepare("SELECT id, data FROM families").all<{ id: string; data: string }>();
+  for (const f of fams.results) {
+    const d: Data = { ...emptyData(), ...JSON.parse(f.data) };
+    for (const o of dueReminders(d, now, 3 * 60000)) {      // 3-minute window tolerates a skipped run
+      if (d.done[`${o.task.id}|${o.ymd}`]) continue;
+      for (const pid of o.task.notify) {
+        const to = d.people.find(p => p.id === pid); if (!to || !canEmail(to)) continue;
+        const key = `r:${f.id}:${o.task.id}:${o.ymd}:${pid}`;
+        if (!(await once(env, key))) continue;
+        try { await sendReminder(env, ORIGIN, f.id, d, o, to); sent.push(key); }
+        catch (e) { console.error("reminder failed", key, e); await env.DB.prepare("DELETE FROM sent WHERE key = ?").bind(key).run(); }
+      }
+    }
+    for (const p of d.people) {
+      if (p.summaryHour < 0 || !canEmail(p)) continue;
+      const z = zoned(now, p.tz);
+      if (z.h !== p.summaryHour || z.mi > 5) continue;
+      const key = `m:${f.id}:${p.id}:${z.ymd}`;
+      if (!(await once(env, key))) continue;
+      try { await sendMorning(env, ORIGIN, f.id, d, p, z.ymd); sent.push(key); }
+      catch (e) { console.error("morning failed", key, e); await env.DB.prepare("DELETE FROM sent WHERE key = ?").bind(key).run(); }
     }
   }
-  // morning plans
-  for (const p of d.people) {
-    if (p.summaryHour < 0) continue;
-    const z = zoned(now, p.tz);
-    if (z.h !== p.summaryHour || z.mi > 5) continue;
-    const key = `morning:${p.id}:${z.ymd}`;
-    if (await env.PLANNER.get(key)) continue;
-    await env.PLANNER.put(key, "1", { expirationTtl: 3 * 86400 });
-    try { await sendMorning(env, d, p, z.ymd); sent.push(key); } catch (e) { console.error("morning failed", key, e); await env.PLANNER.delete(key); }
+  if (now.getUTCMinutes() === 0) {                           // hourly clean-up
+    const t = Date.now();
+    await env.DB.batch([
+      env.DB.prepare("DELETE FROM sent WHERE at < ?").bind(t - 4 * DAY_MS),
+      env.DB.prepare("DELETE FROM login_tokens WHERE expires_at < ?").bind(t),
+      env.DB.prepare("DELETE FROM sessions WHERE expires_at < ?").bind(t),
+      env.DB.prepare("DELETE FROM usage WHERE day < ?").bind(addDays(today(), -3)),
+    ]);
   }
   return sent;
 }
 
 /* ---------- HTTP ---------- */
+const PAGE_ROUTES = new Set(["/demo", "/demo/", "/signin", "/confirm", "/unsubscribe"]);
+
 export default {
-  async fetch(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+  async fetch(req: Request, env: Env): Promise<Response> {
     const url = new URL(req.url);
-    if (url.pathname === "/demo" || url.pathname === "/demo/") return env.ASSETS.fetch(new Request(new URL("/", url), req));
+    if (PAGE_ROUTES.has(url.pathname)) return env.ASSETS.fetch(new Request(new URL("/", url), req));
     if (!url.pathname.startsWith("/api/")) return env.ASSETS.fetch(req);
-    if (!env.APP_URL) env.APP_URL = url.origin;
+    const origin = url.origin;
+    const body = req.method === "GET" ? null : await req.json<any>().catch(() => ({}));
+    const route = `${req.method} ${url.pathname}`;
 
-    if (url.pathname === "/api/login" && req.method === "POST") {
-      const { passcode } = await req.json<any>().catch(() => ({}));
-      if (!env.APP_PASSCODE) return json({ error: "The planner has no passcode set yet (APP_PASSCODE)." }, 500);
-      if (typeof passcode !== "string" || !safeEq(await sha(passcode), await sha(env.APP_PASSCODE))) {
-        await new Promise(r => setTimeout(r, 800));
-        return json({ error: "Wrong passcode." }, 401);
-      }
-      return new Response(JSON.stringify({ ok: true }), { headers: {
-        "content-type": "application/json",
-        "set-cookie": `pp=${await sha(env.APP_PASSCODE)}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=${90 * 86400}`,
-      } });
-    }
-    if (url.pathname === "/api/logout") return new Response("{}", { headers: { "set-cookie": "pp=; Path=/; Max-Age=0" } });
-
-    // Public demo: the browser keeps a sample family in localStorage and sends it here only to have the
-    // agenda computed. Nothing is stored, no email is sent and no AI is called.
-    if (url.pathname === "/api/demo/agenda" && req.method === "POST") {
-      const raw = await req.text();
-      if (raw.length > 60000) return json({ error: "Demo data too large." }, 413);
-      let b: any; try { b = JSON.parse(raw); } catch { return json({ error: "Bad demo data." }, 400); }
-      const people = (Array.isArray(b?.people) ? b.people : []).slice(0, 8).map(cleanPerson);
+    /* --- public routes --- */
+    if (route === "POST /api/demo/agenda") {
+      const people = (Array.isArray(body?.people) ? body.people : []).slice(0, 8).map((p: any) => cleanPerson(p));
       const badP = people.find((x: any) => typeof x === "string"); if (badP) return json({ error: badP }, 400);
-      const tasks = (Array.isArray(b?.tasks) ? b.tasks : []).slice(0, 60).map((t: any) => cleanTask(t, people as Person[]));
+      const tasks = (Array.isArray(body?.tasks) ? body.tasks : []).slice(0, 60).map((t: any) => cleanTask(t, people as Person[]));
       const badT = tasks.find((x: any) => typeof x === "string"); if (badT) return json({ error: badT }, 400);
       const done: Record<string, true> = {};
-      for (const k of Object.keys(b?.done || {}).slice(0, 500)) if (/^[a-z0-9-]{1,40}\|\d{4}-\d{2}-\d{2}$/.test(k)) done[k] = true;
+      for (const k of Object.keys(body?.done || {}).slice(0, 500)) if (/^[a-z0-9-]{1,40}\|\d{4}-\d{2}-\d{2}$/.test(k)) done[k] = true;
       const dd: Data = { people: people as Person[], tasks: tasks as Task[], done };
-      return json({ people: dd.people, tasks: dd.tasks, done, agenda: agendaView(dd, new Date()), features: { ai: true, email: false }, demo: true });
+      return json({ people: dd.people.map(publicPerson), tasks: dd.tasks, done, agenda: agendaView(dd, new Date()), features: { ai: true, email: false }, demo: true });
     }
 
-    if (!(await authed(req, env))) return json({ error: "login" }, 401);
+    if (route === "POST /api/auth/start") {                 // email me a login link
+      const email = normEmail(body?.email);
+      if (!isEmail(email)) return json({ error: "Please enter a valid email." }, 400);
+      const ip = req.headers.get("cf-connecting-ip") || "unknown";
+      if (!(await take(env, "login:" + email, "login", 4)) || !(await take(env, "ip:" + ip, "login", 12)))
+        return json({ error: "Too many login emails today. Please use the newest link you received, or try tomorrow." }, 429);
+      const exists = await env.DB.prepare("SELECT 1 FROM users WHERE email = ?").bind(email).first();
+      if (!exists) {
+        const n = (await env.DB.prepare("SELECT COUNT(*) AS n FROM families").first<{ n: number }>())?.n ?? 0;
+        if (n >= num(env.MAX_FAMILIES, 50)) return json({ error: "Sign-ups are full right now. Please try again later." }, 503);
+      }
+      const token = secret();
+      await env.DB.prepare("INSERT INTO login_tokens (token_hash, email, expires_at) VALUES (?, ?, ?)").bind(await sha(token), email, Date.now() + 20 * 60000).run();
+      const link = `${origin}/signin?t=${token}`;
+      try {
+        if (!(await take(env, "all", "email", num(env.EMAIL_GLOBAL_PER_DAY, 280)))) throw new Error("The planner's daily email limit is reached. Try again tomorrow.");
+        await sendMail(env, { name: email, email }, "Your Family Planner login link",
+          layout(exists ? "Welcome back!" : "Welcome to Family Planner!", `<p style="font-size:15px;line-height:1.55;margin:0">Tap the button to ${exists ? "log in" : "create your family planner"}. The link works once and expires in 20 minutes.</p><p style="font-size:14px;color:#8a7f8f">If you didn't ask for this, you can ignore this email.</p>`, link, undefined, exists ? "Log in" : "Create my planner"),
+          `Log in to Family Planner: ${link} (expires in 20 minutes)`);
+      } catch (e: any) { return json({ error: e?.message || "Could not send the email." }, 502); }
+      return json({ ok: true });
+    }
 
+    if (route === "POST /api/auth/finish") {                // the button on the /signin page
+      const token = String(body?.token || "");
+      if (!/^[a-f0-9]{48}$/.test(token)) return json({ error: "This login link is not valid." }, 400);
+      const h = await sha(token);
+      const row = await env.DB.prepare("DELETE FROM login_tokens WHERE token_hash = ? AND expires_at > ? RETURNING email").bind(h, Date.now()).first<{ email: string }>();
+      if (!row) return json({ error: "This login link has expired or was already used. Please ask for a new one." }, 400);
+      const email = row.email;
+      let user = await env.DB.prepare("SELECT family_id FROM users WHERE email = ?").bind(email).first<{ family_id: string }>();
+      if (!user) {                                          // first login: create a family with this person as "me"
+        const fid = uid(), now = Date.now();
+        const tz = validTz(String(body?.tz || "")) ? String(body.tz) : "UTC";
+        const me: Person = { id: uid(), name: email.split("@")[0].slice(0, 40), email, tz, relation: "me", summaryHour: 7, confirmed: true, token: secret() };
+        const d: Data = { ...emptyData(), people: [me] };
+        await env.DB.batch([
+          env.DB.prepare("INSERT INTO families (id, owner_email, data, created_at, updated_at) VALUES (?, ?, ?, ?, ?)").bind(fid, email, JSON.stringify(d), now, now),
+          env.DB.prepare("INSERT INTO users (email, family_id, created_at) VALUES (?, ?, ?)").bind(email, fid, now),
+        ]);
+        user = { family_id: fid };
+      }
+      const sid = secret();
+      await env.DB.prepare("INSERT INTO sessions (id_hash, email, family_id, expires_at) VALUES (?, ?, ?, ?)").bind(await sha(sid), email, user.family_id, Date.now() + 90 * DAY_MS).run();
+      return json({ ok: true }, 200, { "set-cookie": `pps=${sid}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${90 * 86400}` });
+    }
+
+    if (route === "POST /api/person-link") {                // confirm or unsubscribe from an email link
+      const [fid, pid, tok] = String(body?.t || "").split(".");
+      const d = fid && (await loadFamily(env, fid));
+      const p = d && d.people.find(x => x.id === pid);
+      if (!d || !p || !p.token || tok !== p.token) return json({ error: "This link is not valid any more." }, 400);
+      if (body?.action === "confirm") { p.confirmed = true; p.unsubscribed = false; }
+      else if (body?.action === "unsubscribe") p.unsubscribed = true;
+      else return json({ name: p.name, confirmed: !!p.confirmed, unsubscribed: !!p.unsubscribed });
+      await saveFamily(env, fid, d);
+      return json({ ok: true, name: p.name });
+    }
+
+    if (route === "POST /api/logout") {
+      const c = /(?:^|;\s*)pps=([a-f0-9]{48})/.exec(req.headers.get("cookie") || "");
+      if (c) await env.DB.prepare("DELETE FROM sessions WHERE id_hash = ?").bind(await sha(c[1])).run();
+      return json({ ok: true }, 200, { "set-cookie": "pps=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0" });
+    }
+
+    /* --- signed-in routes --- */
+    const s = await session(req, env);
+    if (!s) return json({ error: "login" }, 401);
+    const d = await loadFamily(env, s.familyId);
+    if (!d) return json({ error: "login" }, 401);
     const now = new Date();
-    const d = await load(env);
-    const body = req.method === "GET" ? null : await req.json<any>().catch(() => ({}));
 
-    switch (`${req.method} ${url.pathname}`) {
+    switch (route) {
       case "GET /api/state":
-        return json({ people: d.people, tasks: d.tasks, agenda: agendaView(d, now),
-          features: { ai: !!env.ANTHROPIC_API_KEY, email: !!(env.BREVO_API_KEY && env.SENDER_EMAIL) } });
+        return json({
+          people: d.people.map(publicPerson), tasks: d.tasks, agenda: agendaView(d, now),
+          account: { email: s.email, aiLeft: Math.max(0, num(env.AI_PER_DAY, 20) - (await used(env, s.familyId, "ai"))) },
+          features: { ai: !!env.ANTHROPIC_API_KEY, email: !!(env.BREVO_API_KEY && env.SENDER_EMAIL) },
+        });
 
       case "PUT /api/people": {
-        const list = (body?.people || []).map(cleanPerson);
+        const incoming = Array.isArray(body?.people) ? body.people : [];
+        if (incoming.length > 10) return json({ error: "Up to 10 people per family." }, 400);
+        const list = incoming.map((p: any) => cleanPerson(p, d.people.find(x => x.id === p?.id)));
         const bad = list.find((x: any) => typeof x === "string"); if (bad) return json({ error: bad }, 400);
-        if (list.length > 12) return json({ error: "Up to 12 people." }, 400);
-        d.people = list as Person[];
-        const ids = new Set(d.people.map(p => p.id));
+        const people = list as Person[];
+        if (!people.some(p => p.email === s.email)) return json({ error: `Keep yourself (${s.email}) in the list.` }, 400);
+        for (const p of people) if (p.email === s.email) p.confirmed = true;   // the account owner proved this email at login
+        d.people = people;
+        const ids = new Set(people.map(p => p.id));
         d.tasks = d.tasks.filter(t => ids.has(t.forPerson)).map(t => ({ ...t, notify: t.notify.filter(i => ids.has(i)) }));
-        await save(env, d); return json({ ok: true });
+        const owner = people.find(p => p.email === s.email)!.name;
+        const invited: string[] = [], failed: string[] = [];
+        for (const p of people) {
+          if (p.confirmed || p.unsubscribed || p.invitedDay === today()) continue;
+          try { await sendInvite(env, origin, s.familyId, owner, p); p.invitedDay = today(); invited.push(p.name); }
+          catch (e: any) { failed.push(`${p.name}: ${e?.message || "email failed"}`); }
+        }
+        await saveFamily(env, s.familyId, d);
+        return json({ ok: true, invited, failed });
       }
       case "POST /api/tasks": {
         const items = Array.isArray(body?.tasks) ? body.tasks : [body?.task];
         const clean = items.map((t: any) => cleanTask(t, d.people));
         const bad = clean.find((x: any) => typeof x === "string"); if (bad) return json({ error: bad }, 400);
         for (const t of clean as Task[]) { const i = d.tasks.findIndex(x => x.id === t.id); if (i >= 0) d.tasks[i] = t; else d.tasks.push(t); }
-        if (d.tasks.length > 300) return json({ error: "Too many tasks (300 max)." }, 400);
-        await save(env, d); return json({ ok: true });
+        if (d.tasks.length > 200) return json({ error: "Too many tasks (200 max)." }, 400);
+        await saveFamily(env, s.familyId, d); return json({ ok: true });
       }
       case "POST /api/tasks/delete":
-        d.tasks = d.tasks.filter(t => t.id !== body?.id); await save(env, d); return json({ ok: true });
+        d.tasks = d.tasks.filter(t => t.id !== body?.id); await saveFamily(env, s.familyId, d); return json({ ok: true });
       case "POST /api/done": {
         const k = `${body?.taskId}|${body?.ymd}`;
         if (!d.tasks.some(t => t.id === body?.taskId) || !/^\d{4}-\d{2}-\d{2}$/.test(body?.ymd)) return json({ error: "Unknown task." }, 400);
         if (body.done) d.done[k] = true; else delete d.done[k];
-        await save(env, d); return json({ ok: true });
+        await saveFamily(env, s.familyId, d); return json({ ok: true });
       }
       case "POST /api/parse": {
-        if (!env.ANTHROPIC_API_KEY) return json({ error: "AI is not set up yet (ANTHROPIC_API_KEY)." }, 400);
-        if (!d.people.length) return json({ error: "Add the people first (Settings)." }, 400);
+        if (!env.ANTHROPIC_API_KEY) return json({ error: "AI is not set up on this planner." }, 400);
         const text = String(body?.text || "").trim().slice(0, 1500); if (!text) return json({ error: "Type what to plan." }, 400);
+        if (!(await take(env, s.familyId, "ai", num(env.AI_PER_DAY, 20)))) return json({ error: "You've used today's AI requests. Use “+ Add task”, or try again tomorrow." }, 429);
         try { return json(await parseTasks(env.ANTHROPIC_API_KEY, text, d.people, now)); }
         catch (e: any) { console.error(e); return json({ error: "The AI could not read that. " + (e?.message || "") }, 502); }
       }
       case "POST /api/test-email": {
         const p = d.people.find(x => x.id === body?.personId); if (!p) return json({ error: "Unknown person." }, 400);
+        if (!canEmail(p)) return json({ error: p.unsubscribed ? `${p.name} turned emails off.` : `${p.name} hasn't confirmed yet. They need to tap the link in the invitation email.` }, 400);
         try {
-          if (body?.kind === "morning") await sendMorning(env, d, p, zoned(now, p.tz).ymd);
-          else await sendMail(env, p, "✅ Family Planner test", layout(`Hi ${p.name}!`, `<p>This is a test. Reminders from your family planner will look like this.</p>`, env.APP_URL || ""), "Test from Family Planner");
+          if (body?.kind === "morning") await sendMorning(env, origin, s.familyId, d, p, zoned(now, p.tz).ymd);
+          else await sendLimited(env, s.familyId, () => sendMail(env, p, "✅ Family Planner test", layout(`Hi ${p.name}!`, `<p>This is a test. Reminders from your family planner will look like this.</p>`, origin, linkFor(origin, "unsubscribe", s.familyId, p)), "Test from Family Planner\n\nStop these emails: " + linkFor(origin, "unsubscribe", s.familyId, p)));
           return json({ ok: true });
         } catch (e: any) { return json({ error: e?.message || "Email failed." }, 502); }
+      }
+      case "POST /api/account/delete": {
+        if (body?.confirm !== s.email) return json({ error: "Type your email to confirm." }, 400);
+        await env.DB.batch([
+          env.DB.prepare("DELETE FROM families WHERE id = ?").bind(s.familyId),
+          env.DB.prepare("DELETE FROM users WHERE email = ?").bind(s.email),
+          env.DB.prepare("DELETE FROM sessions WHERE email = ?").bind(s.email),
+          env.DB.prepare("DELETE FROM sent WHERE key LIKE ?").bind(`%:${s.familyId}:%`),
+        ]);
+        return json({ ok: true }, 200, { "set-cookie": "pps=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0" });
       }
     }
     return json({ error: "Not found" }, 404);
   },
 
   async scheduled(_ev: ScheduledController, env: Env, ctx: ExecutionContext) {
-    ctx.waitUntil(runSchedule(env, new Date()).then(s => { if (s.length) console.log("sent", s); }));
+    ctx.waitUntil(runSchedule(env, new Date()).then(s => { if (s.length) console.log("sent", s.length); }));
   },
 } satisfies ExportedHandler<Env>;
-
-export { runSchedule, tzOf };

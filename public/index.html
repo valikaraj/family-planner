@@ -127,11 +127,32 @@ async function demoApi(path,body){
 
 async function refresh(){S=await api('/api/state'); if(!S.people.find(p=>p.id===who)) who=(S.people.find(p=>p.relation==='me')||S.people[0]||{}).id||''; render()}
 
-function login(){
-  $('#app').innerHTML=`<div class="login card"><h1>🌷 Family Planner</h1><p class="hint">Enter your family passcode</p>
-  <form id="lf"><input id="pc" type="password" autocomplete="current-password" aria-label="Passcode" required><button class="btn" style="width:100%">Open planner</button></form></div>`;
-  $('#lf').onsubmit=async e=>{e.preventDefault();try{await api('/api/login',{passcode:$('#pc').value});refresh()}catch(er){toast(er.message)}};
-  $('#pc').focus();
+const PRIVACY=`<details class="hint" style="margin-top:14px;text-align:left"><summary>Privacy</summary><p>Your planner (names, emails, time zones and tasks) is stored on Cloudflare and is only visible to you after you log in. When you use the AI box, the sentence you type and your family's names and time zones are sent to Anthropic's Claude to create the tasks. Emails are sent through Brevo. People you add get nothing until they confirm by email, and every email has a link to stop them. You can delete your account and all its data at any time from the People tab.</p></details>`;
+function login(msg){
+  history.replaceState(null,'','/');
+  $('#app').innerHTML=`<div class="login card"><h1>🌷 Family Planner</h1><p class="hint">${msg?esc(msg):'Plan reminders for your family across time zones. Enter your email and we’ll send you a link to log in or create your planner. No password needed.'}</p>
+  <form id="lf"><input id="em" type="email" autocomplete="email" aria-label="Email" placeholder="you@example.com" required><button class="btn" style="width:100%">Email me a login link</button></form>
+  <p class="hint">Just looking? <a href="/demo" style="color:var(--acc)">Try the demo</a></p>${PRIVACY}</div>`;
+  $('#lf').onsubmit=async e=>{e.preventDefault();const b=e.submitter||$('#lf button');b.disabled=true;
+    try{await api('/api/auth/start',{email:$('#em').value});$('#lf').outerHTML=`<p style="font-size:17px">📬 Check your inbox for <b>${esc($('#em')?$('#em').value:'')}</b>.</p><p class="hint">The link works once and expires in 20 minutes. Look in Spam or Promotions if it isn't there.</p>`}
+    catch(er){toast(er.message);b.disabled=false}};
+  $('#em').focus();
+}
+async function signinPage(){
+  const tok=new URLSearchParams(location.search).get('t')||'';
+  $('#app').innerHTML=`<div class="login card"><h1>🌷 Family Planner</h1><p class="hint">Tap below to finish logging in on this device.</p><button class="btn" id="go" style="width:100%">Log in</button></div>`;
+  $('#go').onclick=async()=>{$('#go').disabled=true;try{await api('/api/auth/finish',{token:tok,tz:Intl.DateTimeFormat().resolvedOptions().timeZone});history.replaceState(null,'','/');await refresh()}catch(e){login(e.message)}};
+}
+async function personLinkPage(action){
+  const t=new URLSearchParams(location.search).get('t')||'';
+  const box=m=>$('#app').innerHTML=`<div class="login card"><h1>🌷 Family Planner</h1>${m}</div>`;
+  try{
+    const p=await api('/api/person-link',{t});
+    if(action==='confirm'){box(`<p>Hi ${esc(p.name)}! Do you want to get reminders and a morning plan from this Family Planner by email?</p><button class="btn" id="yes" style="width:100%">Yes, send me reminders</button><p class="hint">You can stop them anytime with the link at the bottom of every email.</p>`);
+      $('#yes').onclick=async()=>{try{await api('/api/person-link',{t,action:'confirm'});box(`<p style="font-size:17px">✅ Thanks, ${esc(p.name)}! Reminders are on.</p>`)}catch(e){toast(e.message)}}}
+    else{box(`<p>${esc(p.name)}, stop all emails from this Family Planner?</p><button class="btn" id="yes" style="width:100%">Stop emails</button>`);
+      $('#yes').onclick=async()=>{try{await api('/api/person-link',{t,action:'unsubscribe'});box(`<p style="font-size:17px">You won't get any more emails from this planner.</p>`)}catch(e){toast(e.message)}}}
+  }catch(e){box(`<p>${esc(e.message)}</p>`)}
 }
 
 function render(){
@@ -152,7 +173,7 @@ function render(){
   ${P.length?`<button class="btn fab" id="add">+ Add task</button>`:''}`;
   document.querySelectorAll('.tab').forEach(b=>b.onclick=()=>{view=b.dataset.v;render()});
   if($('#aib')) $('#aib').onclick=aiPlan;
-  if($('#logout')) $('#logout').onclick=async()=>{await fetch('/api/logout');S=null;login()};
+  if($('#logout')) $('#logout').onclick=async()=>{await fetch('/api/logout',{method:'POST'});S=null;login()};
   if($('#reset')) $('#reset').onclick=()=>{localStorage.removeItem('pp-demo');DD=null;preview=null;refresh()};
   if($('#add')) $('#add').onclick=()=>editTask();
   if(!P.length){view='people'}
@@ -196,18 +217,22 @@ function personForm(p,i){
    <label class="f">Who<select name="relation">${[['me','Me'],['parent','Parent'],['family','Other family']].map(([v,l])=>`<option value="${v}" ${p.relation===v?'selected':''}>${l}</option>`).join('')}</select></label>
    <label class="f">Time zone<input name="tz" list="tzl" value="${esc(p.tz)}" required></label>
    <label class="f">Morning plan email<select name="summaryHour"><option value="-1">Off</option>${Array.from({length:24},(_,h)=>`<option value="${h}" ${p.summaryHour===h?'selected':''}>${(h%12||12)}:00 ${h<12?'AM':'PM'}</option>`).join('')}</select></label>
-  </div><div class="row" style="margin-top:10px">${p.id?`<button class="btn small ghost" data-test="${p.id}">Send test email</button><button class="btn small ghost" data-morn="${p.id}">Send today's plan</button>`:''}<button class="btn small ghost" data-rm="${i}">Remove</button></div></div>`;
+  </div>${p.id&&!S.demo?`<p class="hint" style="margin:8px 0 0">${p.email===S.account.email?'✅ This is you':p.unsubscribed?'🔕 Turned emails off':p.confirmed?'✅ Confirmed, gets emails':'⏳ Invitation sent, waiting for them to confirm'}</p>`:''}<div class="row" style="margin-top:10px">${p.id&&(S.demo||(p.confirmed&&!p.unsubscribed))?`<button class="btn small ghost" data-test="${p.id}">Send test email</button><button class="btn small ghost" data-morn="${p.id}">Send today's plan</button>`:''}<button class="btn small ghost" data-rm="${i}">Remove</button></div></div>`;
 }
 function renderPeople(){
   const list=S.people.length?S.people:[{name:'',email:'',relation:'me',tz:Intl.DateTimeFormat().resolvedOptions().timeZone,summaryHour:7},{name:'Mom',email:'',relation:'parent',tz:'Asia/Kolkata',summaryHour:7}];
   $('#main').innerHTML=`<div class="card"><h2 style="font-size:20px">People</h2><p class="hint">Add yourself and your parents. Each person gets reminder emails in their own time zone.</p>
    <form id="pf">${list.map(personForm).join('')}<datalist id="tzl">${TZS.map(z=>`<option value="${z}">`).join('')}</datalist>
    <div class="row"><button type="button" class="btn ghost" id="addp">+ Add person</button><button class="btn">Save people</button></div></form>
-   <p class="hint" style="margin-top:14px">Tip: the first email may land in Spam or Promotions. Ask your parents to mark it “Not spam” so reminders reach the inbox.</p></div>`;
+   <p class="hint" style="margin-top:14px">${S.demo?'':'When you save, each new person gets one email asking them to confirm. Nothing else is sent to them until they say yes. '}Tip: the first email may land in Spam or Promotions. Ask your parents to mark it “Not spam” so reminders reach the inbox.</p></div>
+   ${S.demo?'':`<div class="card"><h2 style="font-size:20px">Your account</h2><p class="hint">Logged in as <b>${esc(S.account.email)}</b> · AI requests left today: ${S.account.aiLeft}</p>${PRIVACY}
+   <details style="margin-top:10px"><summary class="hint">Delete my account</summary><p class="hint">This deletes your planner, everyone in it and all tasks. It can't be undone. Type your email to confirm.</p>
+   <form id="delf" class="row"><input id="delc" type="email" style="flex:1;border:2px solid var(--line);border-radius:12px;padding:9px 10px;background:var(--bg);min-height:44px"><button class="btn">Delete everything</button></form></details></div>`}`;
   const collect=()=>[...document.querySelectorAll('.person')].map((el,i)=>{const g=n=>el.querySelector(`[name=${n}]`).value.trim();return{id:(S.people[i]||{}).id,name:g('name'),email:g('email'),relation:g('relation'),tz:g('tz'),summaryHour:+g('summaryHour')}});
   $('#addp').onclick=()=>{S.people=collect();S.people.push({name:'',email:'',relation:'parent',tz:'Asia/Kolkata',summaryHour:7});renderPeople()};
   document.querySelectorAll('[data-rm]').forEach(b=>b.onclick=()=>{const l=collect();l.splice(+b.dataset.rm,1);S.people=l;renderPeople()});
-  $('#pf').onsubmit=async e=>{e.preventDefault();try{await api('/api/people',{people:collect()},'PUT');toast('Saved ✓');await refresh();view='today';render()}catch(er){toast(er.message)}};
+  $('#pf').onsubmit=async e=>{e.preventDefault();try{const r=await api('/api/people',{people:collect()},'PUT');toast(r.failed&&r.failed.length?'Saved, but: '+r.failed.join('; '):r.invited&&r.invited.length?'Saved ✓ Invitation sent to '+r.invited.join(', '):'Saved ✓');await refresh();view='today';render()}catch(er){toast(er.message)}};
+  if($('#delf')) $('#delf').onsubmit=async e=>{e.preventDefault();if(!confirm('Delete your planner and all its data?'))return;try{await api('/api/account/delete',{confirm:$('#delc').value.trim().toLowerCase()});S=null;login('Your account and all its data were deleted.')}catch(er){toast(er.message)}};
   document.querySelectorAll('[data-test],[data-morn]').forEach(b=>b.onclick=async()=>{b.disabled=true;try{await api('/api/test-email',{personId:b.dataset.test||b.dataset.morn,kind:b.dataset.morn?'morning':'test'});toast('Email sent ✓ (check Spam too)')}catch(e){toast(e.message)}b.disabled=false});
 }
 
@@ -262,7 +287,10 @@ function renderPreview(){
 }
 
 if(DEMO) document.title='Family Planner demo';
-refresh().catch(e=>{if(e.message!=='login')toast(e.message)});
+const PATH=location.pathname.replace(/\/$/,'');
+if(PATH==='/signin') signinPage();
+else if(PATH==='/confirm'||PATH==='/unsubscribe') personLinkPage(PATH.slice(1));
+else refresh().catch(e=>{if(e.message!=='login')toast(e.message)});
 setInterval(()=>{if(S&&!document.querySelector('dialog[open]')&&!preview&&document.activeElement?.tagName!=='INPUT'&&document.activeElement?.tagName!=='TEXTAREA')refresh().catch(()=>{})},60000);
 </script>
 </body>

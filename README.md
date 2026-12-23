@@ -11,26 +11,34 @@ A small web app for adult children who look after parents in another city or cou
 - **Email reminders** go to whoever needs them, at the right moment or ahead of time (10 min, 1 hour, 1 day).
 - **A morning plan email** for each person, with a short note written by Claude.
 - A check list for each day, so you can see what's done.
+- **Anyone can sign up:** log in with a one-time email link (no passwords). Each family gets its own private planner and can invite parents and siblings.
 
 ## How it works
 
 | Part | What it does |
 |---|---|
 | Cloudflare Worker (`src/index.ts`) | Serves the page and a small JSON API, and runs every minute (cron) to send what's due |
-| Workers KV | Stores people, tasks and check marks, plus a "sent" log so nothing goes out twice |
+| Cloudflare D1 (SQLite, `migrations/`) | Accounts, one private planner per family, sessions, a "sent" log so nothing goes out twice, and daily usage counters |
 | `src/schedule.ts` | Time-zone math (DST safe) for occurrences, reminders and agendas, with unit tests |
 | `src/ai.ts` | Claude (`claude-opus-5-5`, low effort, structured JSON output) to parse tasks and write the morning note |
 | `src/email.ts` | Brevo transactional email API (free tier, 300 emails/day) |
 | `public/index.html` | The planner page: plain HTML/CSS/JS, mobile friendly, light and dark mode |
 
-The planner is protected by a passcode; the browser keeps an HttpOnly cookie for 90 days.
+### Accounts, privacy and abuse protection
+
+- **Passwordless login:** a one-time link by email, valid for 20 minutes. Only SHA-256 hashes of login tokens and session cookies are stored; the session cookie is HttpOnly, Secure and SameSite.
+- **Every family is isolated:** each request loads only the signed-in family's planner, and every ID is validated on the server.
+- **Consent before email:** people you add get a single invitation and nothing else until they tap "Yes, send me reminders". Every email has a one-click "Stop these emails" link.
+- **Limits keep it on free tiers:** login emails per address and per network, AI requests and emails per family per day, a global daily email cap under Brevo's 300/day, and a maximum number of families (see `[vars]` in `wrangler.toml`).
+- **Delete my account** removes the family's planner, people, tasks and sessions.
 
 ## Run it
 
 ```bash
 npm install
 npm test                 # time-zone and reminder tests
-echo APP_PASSCODE=pick-one > .dev.vars
+echo DEV_PRINT_EMAILS=1 > .dev.vars      # print emails (with login links) in the terminal instead of sending
+npx wrangler d1 migrations apply planner-db --local
 npm run dev              # http://127.0.0.1:8787
 ```
 
@@ -38,8 +46,8 @@ npm run dev              # http://127.0.0.1:8787
 
 ```bash
 npx wrangler login
-npx wrangler kv namespace create PLANNER      # put the id in wrangler.toml
-npx wrangler secret put APP_PASSCODE
+npx wrangler d1 create planner-db             # put the id in wrangler.toml
+npx wrangler d1 migrations apply planner-db --remote
 npx wrangler secret put ANTHROPIC_API_KEY
 npx wrangler secret put BREVO_API_KEY
 npx wrangler secret put SENDER_EMAIL          # a sender verified in Brevo

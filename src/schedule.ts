@@ -9,6 +9,10 @@ export interface Person {
   tz: string;            // IANA time zone, e.g. "Asia/Kolkata"
   relation: Relation;
   summaryHour: number;   // local hour for the morning plan email (0-23), -1 = off
+  confirmed?: boolean;   // agreed (by email link) to receive emails; the account owner is confirmed at login
+  unsubscribed?: boolean;
+  token?: string;        // secret for this person's confirm / unsubscribe links
+  invitedDay?: string;   // last day a confirmation email was sent (one per day at most)
 }
 
 export type Repeat =
