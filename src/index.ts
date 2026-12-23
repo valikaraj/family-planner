@@ -34,6 +34,32 @@ async function sha(s: string) {
   return [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, "0")).join("");
 }
 
+/* ---------- passwords (PBKDF2-SHA256, random salt per user) ---------- */
+const PBKDF2_ITER = 100000;                                 // the most Workers allows
+const hex = (b: ArrayBuffer | Uint8Array) => [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, "0")).join("");
+const unhex = (s: string) => new Uint8Array((s.match(/../g) || []).map(h => parseInt(h, 16)));
+async function pbkdf2(pw: string, salt: Uint8Array, iter: number) {
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(pw), "PBKDF2", false, ["deriveBits"]);
+  return hex(await crypto.subtle.deriveBits({ name: "PBKDF2", hash: "SHA-256", salt, iterations: iter }, key, 256));
+}
+async function hashPassword(pw: string) {
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  return `pbkdf2$${PBKDF2_ITER}$${hex(salt)}$${await pbkdf2(pw, salt, PBKDF2_ITER)}`;
+}
+async function checkPassword(pw: string, stored: string | null) {
+  const [kind, iter, salt, want] = (stored || "pbkdf2$100000$00$00").split("$");
+  const got = await pbkdf2(pw, unhex(salt), Number(iter) || PBKDF2_ITER);   // always does the work, so timing doesn't reveal unknown emails
+  let diff = got.length ^ want.length;
+  for (let i = 0; i < Math.min(got.length, want.length); i++) diff |= got.charCodeAt(i) ^ want.charCodeAt(i);
+  return kind === "pbkdf2" && !!stored && diff === 0;
+}
+const pwProblem = (pw: string) => pw.length < 8 ? "Use at least 8 characters for the password." : pw.length > 200 ? "That password is too long." : "";
+async function startSession(env: Env, email: string, familyId: string) {
+  const sid = secret();
+  await env.DB.prepare("INSERT INTO sessions (id_hash, email, family_id, expires_at) VALUES (?, ?, ?, ?)").bind(await sha(sid), email, familyId, Date.now() + 90 * DAY_MS).run();
+  return json({ ok: true }, 200, { "set-cookie": `pps=${sid}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${90 * 86400}` });
+}
+
 /* ---------- storage ---------- */
 async function loadFamily(env: Env, fid: string): Promise<Data | null> {
   const r = await env.DB.prepare("SELECT data FROM families WHERE id = ?").bind(fid).first<{ data: string }>();
@@ -240,12 +266,25 @@ export default {
       return json({ people: dd.people.map(publicPerson), tasks: dd.tasks, done, agenda: agendaView(dd, new Date()), features: { ai: true, email: false }, demo: true });
     }
 
-    if (route === "POST /api/auth/start") {                 // email me a login link
+    if (route === "POST /api/auth/login") {                 // email + password
+      const email = normEmail(body?.email), pw = String(body?.password || "");
+      const ip = req.headers.get("cf-connecting-ip") || "unknown";
+      if ((await used(env, "pw:" + email, "fail")) >= 10 || (await used(env, "ip:" + ip, "fail")) >= 30)
+        return json({ error: "Too many wrong passwords. Use “Forgot password?” or try again tomorrow." }, 429);
+      const u = await env.DB.prepare("SELECT family_id, password_hash FROM users WHERE email = ?").bind(email).first<{ family_id: string; password_hash: string | null }>();
+      if (!(await checkPassword(pw, u?.password_hash ?? null)) || !u) {
+        await take(env, "pw:" + email, "fail", 1e9); await take(env, "ip:" + ip, "fail", 1e9);
+        return json({ error: u && !u.password_hash ? "No password is set for this account yet. Tap “Forgot password?” to set one." : "Wrong email or password." }, 401);
+      }
+      return startSession(env, email, u.family_id);
+    }
+
+    if (route === "POST /api/auth/start") {                 // email me a link to set my password (new account or forgot)
       const email = normEmail(body?.email);
       if (!isEmail(email)) return json({ error: "Please enter a valid email." }, 400);
       const ip = req.headers.get("cf-connecting-ip") || "unknown";
       if (!(await take(env, "login:" + email, "login", 4)) || !(await take(env, "ip:" + ip, "login", 12)))
-        return json({ error: "Too many login emails today. Please use the newest link you received, or try tomorrow." }, 429);
+        return json({ error: "Too many emails today. Please use the newest link you received, or try tomorrow." }, 429);
       const exists = await env.DB.prepare("SELECT 1 FROM users WHERE email = ?").bind(email).first();
       if (!exists) {
         const n = (await env.DB.prepare("SELECT COUNT(*) AS n FROM families").first<{ n: number }>())?.n ?? 0;
@@ -256,20 +295,21 @@ export default {
       const link = `${origin}/signin?t=${token}`;
       try {
         if (!(await take(env, "all", "email", num(env.EMAIL_GLOBAL_PER_DAY, 280)))) throw new Error("The planner's daily email limit is reached. Try again tomorrow.");
-        await sendMail(env, { name: email, email }, "Your Family Planner login link",
-          layout(exists ? "Welcome back!" : "Welcome to Family Planner!", `<p style="font-size:15px;line-height:1.55;margin:0">Tap the button to ${exists ? "log in" : "create your family planner"}. The link works once and expires in 20 minutes.</p><p style="font-size:14px;color:#8a7f8f">If you didn't ask for this, you can ignore this email.</p>`, link, undefined, exists ? "Log in" : "Create my planner"),
-          `Log in to Family Planner: ${link} (expires in 20 minutes)`);
+        await sendMail(env, { name: email, email }, exists ? "Reset your Family Planner password" : "Set your Family Planner password",
+          layout(exists ? "Set a new password" : "Welcome to Family Planner!", `<p style="font-size:15px;line-height:1.55;margin:0">Tap the button to ${exists ? "choose a new password" : "choose a password and create your family planner"}. The link works once and expires in 20 minutes.</p><p style="font-size:14px;color:#8a7f8f">If you didn't ask for this, you can ignore this email. Your password stays the same.</p>`, link, undefined, exists ? "Set new password" : "Set my password"),
+          `Set your Family Planner password: ${link} (expires in 20 minutes)`);
       } catch (e: any) { return json({ error: e?.message || "Could not send the email." }, 502); }
       return json({ ok: true });
     }
 
-    if (route === "POST /api/auth/finish") {                // the button on the /signin page
-      const token = String(body?.token || "");
-      if (!/^[a-f0-9]{48}$/.test(token)) return json({ error: "This login link is not valid." }, 400);
+    if (route === "POST /api/auth/finish") {                // the set-password page opened from the email
+      const token = String(body?.token || ""), pw = String(body?.password || "");
+      if (!/^[a-f0-9]{48}$/.test(token)) return json({ error: "This link is not valid." }, 400);
+      const bad = pwProblem(pw); if (bad) return json({ error: bad }, 400);
       const h = await sha(token);
       const row = await env.DB.prepare("DELETE FROM login_tokens WHERE token_hash = ? AND expires_at > ? RETURNING email").bind(h, Date.now()).first<{ email: string }>();
-      if (!row) return json({ error: "This login link has expired or was already used. Please ask for a new one." }, 400);
-      const email = row.email;
+      if (!row) return json({ error: "This link has expired or was already used. Please ask for a new one." }, 400);
+      const email = row.email, pwHash = await hashPassword(pw);
       let user = await env.DB.prepare("SELECT family_id FROM users WHERE email = ?").bind(email).first<{ family_id: string }>();
       if (!user) {                                          // first login: create a family with this person as "me"
         const fid = uid(), now = Date.now();
@@ -278,13 +318,17 @@ export default {
         const d: Data = { ...emptyData(), people: [me] };
         await env.DB.batch([
           env.DB.prepare("INSERT INTO families (id, owner_email, data, created_at, updated_at) VALUES (?, ?, ?, ?, ?)").bind(fid, email, JSON.stringify(d), now, now),
-          env.DB.prepare("INSERT INTO users (email, family_id, created_at) VALUES (?, ?, ?)").bind(email, fid, now),
+          env.DB.prepare("INSERT INTO users (email, family_id, created_at, password_hash) VALUES (?, ?, ?, ?)").bind(email, fid, now, pwHash),
         ]);
         user = { family_id: fid };
+      } else {                                              // password reset: new password, log out everywhere else
+        await env.DB.batch([
+          env.DB.prepare("UPDATE users SET password_hash = ? WHERE email = ?").bind(pwHash, email),
+          env.DB.prepare("DELETE FROM sessions WHERE email = ?").bind(email),
+          env.DB.prepare("DELETE FROM usage WHERE scope = ? AND kind = 'fail'").bind("pw:" + email),
+        ]);
       }
-      const sid = secret();
-      await env.DB.prepare("INSERT INTO sessions (id_hash, email, family_id, expires_at) VALUES (?, ?, ?, ?)").bind(await sha(sid), email, user.family_id, Date.now() + 90 * DAY_MS).run();
-      return json({ ok: true }, 200, { "set-cookie": `pps=${sid}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${90 * 86400}` });
+      return startSession(env, email, user.family_id);
     }
 
     if (route === "POST /api/person-link") {                // confirm or unsubscribe from an email link

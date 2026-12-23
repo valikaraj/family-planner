@@ -11,7 +11,7 @@ A small web app for adult children who look after parents in another city or cou
 - **Email reminders** go to whoever needs them, at the right moment or ahead of time (10 min, 1 hour, 1 day).
 - **A morning plan email** for each person, with a short note written by Claude.
 - A check list for each day, so you can see what's done.
-- **Anyone can sign up:** log in with a one-time email link (no passwords). Each family gets its own private planner and can invite parents and siblings.
+- **Anyone can sign up:** create an account by email, set a password from the link we send, then log in with email and password. Each family gets its own private planner and can invite parents and siblings.
 
 ## How it works
 
@@ -26,7 +26,7 @@ A small web app for adult children who look after parents in another city or cou
 
 ### Accounts, privacy and abuse protection
 
-- **Passwordless login:** a one-time link by email, valid for 20 minutes. Only SHA-256 hashes of login tokens and session cookies are stored; the session cookie is HttpOnly, Secure and SameSite.
+- **Email + password login:** new accounts and password resets go through a one-time email link (20 minutes), which proves the email is real. Passwords are stored as salted PBKDF2-SHA256 hashes; 10 wrong tries locks that email for the day. A reset logs out every other device. Only SHA-256 hashes of email-link tokens and session cookies are stored; the session cookie is HttpOnly, Secure and SameSite.
 - **Every family is isolated:** each request loads only the signed-in family's planner, and every ID is validated on the server.
 - **Consent before email:** people you add get a single invitation and nothing else until they tap "Yes, send me reminders". Every email has a one-click "Stop these emails" link.
 - **Limits keep it on free tiers:** login emails per address and per network, AI requests and emails per family per day, a global daily email cap under Brevo's 300/day, and a maximum number of families (see `[vars]` in `wrangler.toml`).
@@ -37,7 +37,7 @@ A small web app for adult children who look after parents in another city or cou
 ```bash
 npm install
 npm test                 # time-zone and reminder tests
-echo DEV_PRINT_EMAILS=1 > .dev.vars      # print emails (with login links) in the terminal instead of sending
+echo DEV_PRINT_EMAILS=1 > .dev.vars      # print emails (with set-password links) in the terminal instead of sending
 npx wrangler d1 migrations apply planner-db --local
 npm run dev              # http://127.0.0.1:8787
 ```

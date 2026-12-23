@@ -85,7 +85,7 @@ async function api(path,body,method){
   if(DEMO) return demoApi(path,body);
   const r=await fetch(path,{method:method||(body?'POST':'GET'),headers:body?{'content-type':'application/json'}:{},body:body?JSON.stringify(body):undefined});
   const j=await r.json().catch(()=>({}));
-  if(r.status===401&&j.error==='login'){login();throw new Error('login')}
+  if(r.status===401&&j.error==='login'&&!path.startsWith('/api/auth/')){login();throw new Error('login')}
   if(!r.ok) throw new Error(j.error||'Something went wrong');
   return j;
 }
@@ -130,18 +130,34 @@ async function refresh(){S=await api('/api/state'); if(!S.people.find(p=>p.id===
 const PRIVACY=`<details class="hint" style="margin-top:14px;text-align:left"><summary>Privacy</summary><p>Your planner (names, emails, time zones and tasks) is stored on Cloudflare and is only visible to you after you log in. When you use the AI box, the sentence you type and your family's names and time zones are sent to Anthropic's Claude to create the tasks. Emails are sent through Brevo. People you add get nothing until they confirm by email, and every email has a link to stop them. You can delete your account and all its data at any time from the People tab.</p></details>`;
 function login(msg){
   history.replaceState(null,'','/');
-  $('#app').innerHTML=`<div class="login card"><h1>🌷 Family Planner</h1><p class="hint">${msg?esc(msg):'Plan reminders for your family across time zones. Enter your email and we’ll send you a link to log in or create your planner. No password needed.'}</p>
-  <form id="lf"><input id="em" type="email" autocomplete="email" aria-label="Email" placeholder="you@example.com" required><button class="btn" style="width:100%">Email me a login link</button></form>
+  $('#app').innerHTML=`<div class="login card"><h1>🌷 Family Planner</h1><p class="hint">${msg?esc(msg):'Plan reminders for your family across time zones.'}</p>
+  <form id="lf"><input id="em" type="email" autocomplete="email" aria-label="Email" placeholder="Email" required><input id="pw" type="password" autocomplete="current-password" aria-label="Password" placeholder="Password" required style="margin-top:0"><button class="btn" style="width:100%">Log in</button></form>
+  <div class="row" style="justify-content:space-between;margin-top:12px"><button class="btn small ghost" id="forgot">Forgot password?</button><button class="btn small ghost" id="new">New here? Create account</button></div>
   <p class="hint">Just looking? <a href="/demo" style="color:var(--acc)">Try the demo</a></p>${PRIVACY}</div>`;
-  $('#lf').onsubmit=async e=>{e.preventDefault();const b=e.submitter||$('#lf button');b.disabled=true;
-    try{await api('/api/auth/start',{email:$('#em').value});$('#lf').outerHTML=`<p style="font-size:17px">📬 Check your inbox for <b>${esc($('#em')?$('#em').value:'')}</b>.</p><p class="hint">The link works once and expires in 20 minutes. Look in Spam or Promotions if it isn't there.</p>`}
+  $('#lf').onsubmit=async e=>{e.preventDefault();const b=$('#lf button');b.disabled=true;
+    try{await api('/api/auth/login',{email:$('#em').value,password:$('#pw').value});await refresh()}catch(er){toast(er.message);b.disabled=false}};
+  $('#forgot').onclick=()=>emailLink('forgot',$('#em').value);
+  $('#new').onclick=()=>emailLink('new',$('#em').value);
+  $('#em').focus();
+}
+function emailLink(kind,val){
+  $('#app').innerHTML=`<div class="login card"><h1>🌷 Family Planner</h1><p class="hint">${kind==='new'?'Enter your email. We’ll send you a link to set your password and create your family planner.':'Enter your email. We’ll send you a link to set a new password.'}</p>
+  <form id="lf"><input id="em" type="email" autocomplete="email" aria-label="Email" placeholder="you@example.com" value="${esc(val||'')}" required><button class="btn" style="width:100%">Email me the link</button></form>
+  <p class="hint"><a href="/" id="back" style="color:var(--acc)">Back to log in</a></p>${kind==='new'?PRIVACY:''}</div>`;
+  $('#back').onclick=e=>{e.preventDefault();login()};
+  $('#lf').onsubmit=async e=>{e.preventDefault();const b=$('#lf button');b.disabled=true;const em=$('#em').value;
+    try{await api('/api/auth/start',{email:em});$('#lf').outerHTML=`<p style="font-size:17px">📬 Check your inbox for <b>${esc(em)}</b>.</p><p class="hint">Open the email and tap the button to set your password. The link works once and expires in 20 minutes. Look in Spam or Promotions if it isn't there.</p>`}
     catch(er){toast(er.message);b.disabled=false}};
   $('#em').focus();
 }
 async function signinPage(){
   const tok=new URLSearchParams(location.search).get('t')||'';
-  $('#app').innerHTML=`<div class="login card"><h1>🌷 Family Planner</h1><p class="hint">Tap below to finish logging in on this device.</p><button class="btn" id="go" style="width:100%">Log in</button></div>`;
-  $('#go').onclick=async()=>{$('#go').disabled=true;try{await api('/api/auth/finish',{token:tok,tz:Intl.DateTimeFormat().resolvedOptions().timeZone});history.replaceState(null,'','/');await refresh()}catch(e){login(e.message)}};
+  $('#app').innerHTML=`<div class="login card"><h1>🌷 Family Planner</h1><p class="hint">Choose your password (at least 8 characters).</p>
+  <form id="sp"><input id="p1" type="password" autocomplete="new-password" aria-label="New password" placeholder="New password" minlength="8" required><input id="p2" type="password" autocomplete="new-password" aria-label="Type it again" placeholder="Type it again" minlength="8" required style="margin-top:0"><button class="btn" style="width:100%">Save password and log in</button></form></div>`;
+  $('#sp').onsubmit=async e=>{e.preventDefault();if($('#p1').value!==$('#p2').value)return toast('The two passwords are different.');const b=$('#sp button');b.disabled=true;
+    try{await api('/api/auth/finish',{token:tok,password:$('#p1').value,tz:Intl.DateTimeFormat().resolvedOptions().timeZone});history.replaceState(null,'','/');toast('Password saved ✓');await refresh()}
+    catch(er){if(/expired|not valid/.test(er.message))login(er.message);else{toast(er.message);b.disabled=false}}};
+  $('#p1').focus();
 }
 async function personLinkPage(action){
   const t=new URLSearchParams(location.search).get('t')||'';
