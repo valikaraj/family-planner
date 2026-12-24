@@ -33,6 +33,7 @@ export interface Task {
   notify: string[];      // person ids who get the reminder email
   category: Category;
   active: boolean;
+  alertAfter?: number;   // minutes after the time to alert the family if it is not checked off (0 or missing = off)
 }
 
 export type Category = "medicine" | "doctor" | "call" | "bills" | "errand" | "health" | "other";
@@ -126,6 +127,21 @@ export function dueReminders(data: Data, now: Date, windowMs: number): Occurrenc
   const maxBefore = Math.max(0, ...data.tasks.map(t => t.remindBefore)) * 60000;
   return occurrencesBetween(data, new Date(now.getTime() - windowMs), new Date(now.getTime() + maxBefore + 60000))
     .filter(o => o.remindAt.getTime() <= now.getTime() && o.remindAt.getTime() > now.getTime() - windowMs);
+}
+
+/** Tasks whose alert time is in (now - windowMs, now] and that nobody checked off. */
+export function missedTasks(data: Data, now: Date, windowMs: number): Occurrence[] {
+  const max = Math.max(0, ...data.tasks.map(t => t.alertAfter || 0)) * 60000;
+  if (!max) return [];
+  return occurrencesBetween(data, new Date(now.getTime() - max - windowMs), now).filter(o => {
+    const due = o.at.getTime() + (o.task.alertAfter || 0) * 60000;
+    return !!o.task.alertAfter && due <= now.getTime() && due > now.getTime() - windowMs && !data.done[`${o.task.id}|${o.ymd}`];
+  });
+}
+/** Who hears about a missed task: the others on its reminder list, or else the "me" person. */
+export function alertPeople(data: Data, task: Task): string[] {
+  const others = task.notify.filter(id => id !== task.forPerson);
+  return others.length ? others : data.people.filter(p => p.relation === "me").map(p => p.id);
 }
 
 /** A person's day (in their own time zone): tasks they are notified about or that are for them. */

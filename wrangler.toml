@@ -22,11 +22,11 @@ migrations_dir = "migrations"
 
 [vars]
 MAX_FAMILIES = "50"        # sign-ups close at this many families (keeps it inside free tiers)
-AI_PER_DAY = "20"          # AI requests per family per day
 EMAIL_PER_DAY = "40"       # reminder/morning emails per family per day
 EMAIL_GLOBAL_PER_DAY = "280" # all emails per day (Brevo free plan allows 300)
+VAPID_PUBLIC_KEY = "BF5jsD6vyCwl1psIXz28Jlx_j2bSc-f9qeXRcO-jtvecmHcl1QbEePvdVQDk3QaWx1zOhj0ZeqmlB9pWIKvD4Fg" # notifications: the public half of our key
 
 # Secrets (never in this file): set with `npx wrangler secret put NAME`
-#   ANTHROPIC_API_KEY  for AI task entry and the morning summary
+#   VAPID_PRIVATE_KEY  the private half of the notification key
 #   BREVO_API_KEY      for sending emails
 #   SENDER_EMAIL       the Brevo-verified address emails come from

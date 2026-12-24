@@ -58,8 +58,8 @@ header.top h1 span{font-size:30px}
 table.tasks{width:100%;border-collapse:collapse}
 table.tasks td{padding:10px 6px;border-top:1px solid var(--line);vertical-align:top}
 table.tasks tr.off{opacity:.5}
-label.f{display:grid;gap:4px;font-size:14px;color:var(--mute)}
-label.f input,label.f select,label.f textarea{border:2px solid var(--line);border-radius:12px;padding:9px 10px;background:var(--bg);color:var(--ink);font-weight:600;min-height:44px}
+label.f{min-width:0;display:grid;gap:4px;font-size:14px;color:var(--mute)}
+label.f input,label.f select,label.f textarea{border:2px solid var(--line);border-radius:12px;padding:9px 10px;background:var(--bg);color:var(--ink);font-weight:600;min-height:44px;width:100%;min-width:0}
 .grid{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(180px,1fr))}
 .person{border:2px solid var(--line);border-radius:18px;padding:14px;margin-bottom:12px}
 .days{display:flex;gap:4px;flex-wrap:wrap}.days label{display:flex;gap:3px;align-items:center;font-size:14px;color:var(--ink)}
@@ -88,8 +88,61 @@ const DAYN=['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
 let S=null, view='today', who=localStorage.getItem('pp-who')||'', preview=null;
 
 /* ---------- install as an app ---------- */
-let installEvt=null, IOS_TIP=/iPhone|iPad/.test(navigator.userAgent)&&!navigator.standalone&&!localStorage.getItem('pp-ios');
-addEventListener('beforeinstallprompt',e=>{e.preventDefault();installEvt=e;if(S&&!document.querySelector('dialog[open]')&&!preview&&!/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName))render()});
+let installEvt=null;
+const IOS=/iPhone|iPad|iPod/.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1), ANDROID=/Android/.test(navigator.userAgent);
+const INSTALLED=navigator.standalone===true||matchMedia('(display-mode: standalone)').matches;
+addEventListener('beforeinstallprompt',e=>{e.preventDefault();installEvt=e});
+addEventListener('appinstalled',()=>{installEvt=null;toast('Installed ✓ Look for the tulip icon')});
+const APPBTN=INSTALLED?'':'<button class="btn small" data-getapp>📱 Get the app</button>';
+document.addEventListener('click',e=>{if(e.target.closest('[data-getapp]'))getApp()});
+async function getApp(){
+  if(installEvt){const e=installEvt;installEvt=null;await e.prompt();return}
+  const steps={
+    ios:['iPhone or iPad','Open this page in <b>Safari</b>.','Tap <b>Share</b> (the square with an arrow pointing up). It may be behind <b>⋯</b>.','Scroll down and tap <b>Add to Home Screen</b>, then <b>Add</b>.'],
+    android:['Android phone','Open this page in <b>Chrome</b>.','Tap <b>⋮</b> at the top right.','Tap <b>Add to Home screen</b> or <b>Install app</b>, then <b>Install</b>.'],
+    pc:['Computer','Open this page in <b>Edge</b> or <b>Chrome</b>.','Edge: <b>⋯</b>, then <b>Apps</b> (or <b>More tools</b>), then <b>Install this site as an app</b>.','Chrome: <b>⋮</b>, then <b>Cast, save and share</b>, then <b>Install page as app</b>.']};
+  const mine=IOS?'ios':ANDROID?'android':'pc', order=[mine,...Object.keys(steps).filter(k=>k!==mine)], d=$('#dlg');
+  d.innerHTML=`<h2 style="font-size:22px;margin-bottom:6px">📱 Get the app</h2><p class="hint" style="margin:0 0 10px">It's free, with no app store. Opened this from WhatsApp, Gmail or Instagram? Copy the link into your browser first.</p>
+   ${order.map((k,i)=>`<details ${i?'':'open'} style="margin:8px 0"><summary><b>${steps[k][0]}</b></summary><ol style="margin:8px 0;padding-left:22px">${steps[k].slice(1).map(x=>`<li style="margin:6px 0">${x}</li>`).join('')}</ol></details>`).join('')}
+   <div class="row" style="justify-content:space-between;margin-top:14px"><button class="btn small ghost" id="cpl">Copy link</button><button class="btn small" id="gax">Close</button></div>`;
+  $('#gax').onclick=()=>d.close();
+  $('#cpl').onclick=async()=>{try{await navigator.clipboard.writeText(location.origin+'/');toast('Link copied ✓')}catch(e){toast(location.origin)}};
+  d.showModal();
+}
+
+/* ---------- notifications on this device ---------- */
+const PUSH_OK='serviceWorker' in navigator&&'PushManager' in window&&'Notification' in window;
+let pushOn=false;
+const keyBytes=s=>Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0));
+const pushWho=()=>localStorage.getItem('pp-push')||'';
+async function pushSave(sub,personId){const j=sub.toJSON();await api('/api/push',{endpoint:sub.endpoint,p256dh:j.keys.p256dh,auth:j.keys.auth,personId});localStorage.setItem('pp-push',personId);pushOn=true}
+async function pushStart(personId){                       // must run from a tap
+  if(await Notification.requestPermission()!=='granted') throw new Error('Notifications are blocked. Allow them for this site in your phone or browser settings.');
+  const reg=await navigator.serviceWorker.ready, old=await reg.pushManager.getSubscription();
+  if(old) await old.unsubscribe();
+  await pushSave(await reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:keyBytes(S.features.pushKey)}),personId);
+}
+async function pushStop(){const sub=await(await navigator.serviceWorker.ready).pushManager.getSubscription();if(sub){await api('/api/push/off',{endpoint:sub.endpoint}).catch(()=>{});await sub.unsubscribe()}pushOn=false;localStorage.removeItem('pp-push')}
+async function pushSync(){                                // after a new login or a changed address, tell the server again
+  if(DEMO||!PUSH_OK||!S.features.pushKey||Notification.permission!=='granted') return;
+  const sub=await(await navigator.serviceWorker.ready).pushManager.getSubscription();
+  if(sub&&S.people.some(p=>p.id===pushWho())){await pushSave(sub,pushWho());render()}
+}
+if('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('message',e=>{if(e.data==='refresh'&&S&&!document.querySelector('dialog[open]')&&!preview)refresh().catch(()=>{})});
+function pushCard(){
+  if(S.demo||!S.features.pushKey||!S.people.some(p=>p.id)) return '';
+  const inner=IOS&&!INSTALLED?`<p class="hint">On iPhone, first add the planner to your Home Screen. Then open it from the tulip icon and turn notifications on here.</p><button class="btn" data-getapp>Show me how</button>`
+   :!PUSH_OK?'<p class="hint">This browser cannot show notifications. Try Chrome, Edge or Safari.</p>'
+   :pushOn?`<p class="hint">On, for <b>${esc((S.people.find(p=>p.id===pushWho())||{}).name)}</b>.</p><div class="row"><button class="btn small" id="ptest">Send a test</button><button class="btn small ghost" id="poff">Turn off</button></div>`
+   :`<p class="hint">Reminders pop up on this device, with a Done button on most phones.</p><div class="row"><label class="hint" for="pwho">This device belongs to</label><select id="pwho" style="border:2px solid var(--line);border-radius:12px;padding:9px 10px;background:var(--bg);min-height:44px">${S.people.filter(p=>p.id).map(p=>`<option value="${p.id}" ${p.id===(pushWho()||who)?'selected':''}>${esc(p.name)}</option>`).join('')}</select><button class="btn" id="pon">Turn on notifications</button></div>`;
+  return `<div class="card" id="pcard"><h2 style="font-size:20px">🔔 Notifications on this device</h2>${inner}</div>`;
+}
+function wirePush(){
+  const run=(b,f)=>b&&(b.onclick=async()=>{b.disabled=true;try{await f()}catch(e){toast(e.message)}b.disabled=false});
+  run($('#pon'),async()=>{await pushStart($('#pwho').value);toast('Notifications are on ✓');render()});
+  run($('#poff'),async()=>{await pushStop();render()});
+  run($('#ptest'),async()=>{await api('/api/push/test',{personId:pushWho()});toast('Sent. It should pop up in a few seconds.')});
+}
 if('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(()=>{});
 
 function toast(m){const t=$('#toast');t.textContent=m;t.classList.add('on');clearTimeout(toast.t);toast.t=setTimeout(()=>t.classList.remove('on'),2600)}
@@ -135,20 +188,18 @@ async function demoApi(path,body){
   if(path==='/api/done'){const k=body.taskId+'|'+body.ymd;if(body.done)DD.done[k]=true;else delete DD.done[k];demoSave();return{ok:true}}
   if(path==='/api/lists'){const r=await fetch('/api/demo/lists',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({lists:DD.lists,op:body.op})});const j=await r.json();if(!r.ok)throw new Error(j.error||'Demo error');DD.lists=j.lists;demoSave();return j}
   if(path==='/api/test-email') throw new Error('Emails are turned off in the demo.');
-  if(path==='/api/parse'){await new Promise(r=>setTimeout(r,700));return{question:'',sample:true,tasks:[
-    {title:'Amma: thyroid tablet',notes:'Before breakfast, empty stomach',forPerson:'amma',time:'07:00',repeatType:'daily',date:'',days:[],remindBefore:0,notify:['amma','me'],category:'medicine'},
-    {title:'Call Nanna about his reports',notes:'',forPerson:'me',time:'18:00',repeatType:'weekly',date:'',days:[6],remindBefore:10,notify:['me'],category:'call'}]}}
+  if(path==='/api/parse'){const r=await fetch('/api/demo/parse',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({text:body.text,people:DD.people})});const j=await r.json();if(!r.ok)throw new Error(j.error||'Demo error');return j}
   throw new Error('Not available in the demo.');
 }
 
 async function refresh(){S=await api('/api/state');S.base=structuredClone(S.people); if(!S.people.find(p=>p.id===who)) who=(S.people.find(p=>p.relation==='me')||S.people[0]||{}).id||''; render()}
 
-const PRIVACY=`<details class="hint" style="margin-top:14px;text-align:left"><summary>Privacy</summary><p>Your planner (names, emails, time zones, tasks and lists) is stored on Cloudflare and is only visible to you after you log in. When you use the AI box, the sentence you type and your family's names and time zones are sent to Anthropic's Claude to create the tasks. Emails are sent through Brevo. People you add get nothing until they confirm by email, and every email has a link to stop them. You can delete your account and all its data at any time from the People tab.</p></details>`;
+const PRIVACY=`<details class="hint" style="margin-top:14px;text-align:left"><summary>Privacy</summary><p>Your planner (names, emails, time zones, tasks and lists) is stored on Cloudflare and is only visible to you after you log in. What you type in the planning box is read by the planner itself and is not sent to any AI company. If you turn on notifications, they travel encrypted through your browser's notification service (Google, Apple, Mozilla or Microsoft). Emails are sent through Brevo. People you add get nothing until they confirm by email, and every email has a link to stop them. You can delete your account and all its data at any time from the People tab.</p></details>`;
 function login(msg){
   history.replaceState(null,'','/');
   $('#app').innerHTML=`<div class="login card"><h1>🌷 Family Planner</h1><p class="hint">${msg?esc(msg):'Plan reminders for your family across time zones.'}</p>
   <form id="lf" style="margin-top:14px"><input id="fam" autocomplete="username" aria-label="Family name" placeholder="Family name" required style="border:2px solid var(--line);border-radius:14px;padding:12px;background:var(--bg);font-size:18px;text-align:center;width:100%;margin:0 0 10px"><input id="pw" type="password" autocomplete="current-password" aria-label="Family password" placeholder="Family password" required style="border:2px solid var(--line);border-radius:14px;padding:12px;background:var(--bg);font-size:18px;text-align:center;width:100%;margin:0 0 10px"><button class="btn" style="width:100%">Log in</button></form>
-  <div class="row" style="justify-content:space-between;margin-top:12px"><button class="btn small ghost" id="forgot">Forgot password?</button><button class="btn small ghost" id="new">New? Create a family planner</button></div>
+  <div class="row" style="justify-content:space-between;margin-top:12px"><button class="btn small ghost" id="forgot">Forgot password?</button><button class="btn small ghost" id="new">New? Create a family planner</button></div>${APPBTN?`<p style="margin:14px 0 0">${APPBTN}</p>`:''}
   <p class="hint">Just looking? <a href="/demo" style="color:var(--acc)">Try the demo</a></p>${PRIVACY}</div>`;
   $('#lf').onsubmit=async e=>{e.preventDefault();const b=$('#lf button');b.disabled=true;
     try{await api('/api/family/login',{family:$('#fam').value,password:$('#pw').value});await refresh()}catch(er){toast(er.message);b.disabled=false}};
@@ -200,25 +251,25 @@ async function personLinkPage(action){
 function render(){
   const P=S.people, me=P.find(p=>p.id===who);
   const clocks=S.agenda.map(a=>{const p=P.find(x=>x.id===a.person);return `<div class="clock">${esc(p.name)}<b>${esc(a.localTime)}</b></div>`}).join('');
-  const warn=S.demo?[]:[!S.features.email&&'Email is not connected yet, so reminders will not be sent.',!S.features.ai&&'AI is not connected yet, so use "Add task" instead of typing a sentence.'].filter(Boolean);
+  const warn=S.demo?[]:[!S.features.email&&'Email is not connected yet, so reminders will not be sent.'].filter(Boolean);
   $('#app').innerHTML=`
-  <header class="top"><h1><span>🌷</span>Family Planner</h1><div class="clocks">${clocks}</div>${S.demo?'':'<button class="btn small ghost" id="logout">Log out</button>'}</header>
-  ${S.demo?`<div class="banner demo"><b>Demo with a sample family.</b> Your changes stay in this browser only. No emails are sent, and the AI box shows a sample result. <button class="btn small ghost" id="reset">Reset demo</button> <a href="https://github.com/valikaraj/family-planner">View the code</a></div>`:''}
-  ${installEvt?`<div class="banner row"><span style="flex:1">📱 Put Family Planner on this device like an app.</span><button class="btn small" id="inst">Install app</button></div>`:IOS_TIP?`<div class="banner row"><span style="flex:1">📱 Get the app: in Safari tap Share, then “Add to Home Screen”.</span><button class="btn small ghost" id="iosx">Got it</button></div>`:''}
+  <header class="top"><h1><span>🌷</span>Family Planner</h1><div class="clocks">${clocks}</div>${APPBTN}${S.demo?'':'<button class="btn small ghost" id="logout">Log out</button>'}</header>
+  ${S.demo?`<div class="banner demo"><b>Demo with a sample family.</b> Your changes stay in this browser only. No emails or notifications are sent. <button class="btn small ghost" id="reset">Reset demo</button> <a href="https://github.com/valikaraj/family-planner">View the code</a></div>`:''}
+  ${view!=='people'&&!S.demo&&S.features.pushKey&&!pushOn&&(PUSH_OK||IOS)&&!localStorage.getItem('pp-nopush')?`<div class="banner row"><span style="flex:1">🔔 Get reminders as notifications on this device.</span><button class="btn small" id="pgo">Set up</button><button class="btn small ghost" id="pno">Not now</button></div>`:''}
   ${warn.map(w=>`<div class="banner">${esc(w)}</div>`).join('')}
-  ${P.length&&view!=='lists'?`<section class="card ai" aria-label="Plan with AI">
+  ${P.length&&view!=='lists'?`<section class="card ai" aria-label="Plan in your own words">
     <h2 style="font-size:20px;margin-bottom:8px">What should I plan? ✨</h2>
     <textarea id="aiq" placeholder="e.g. Mom's BP tablet every day 8am her time. Call Mom Wed and Sun 7pm my time. Dad's eye doctor Friday 3pm."></textarea>
-    <div class="row" style="margin-top:10px"><button class="btn" id="aib" ${S.features.ai?'':'disabled title="AI not connected"'}>Plan it</button><span class="hint">AI turns your words into reminders in the right time zones. Check before saving.</span></div>
+    <div class="row" style="margin-top:10px"><button class="btn" id="aib">Plan it</button><span class="hint">Your words become reminders in the right time zones. Check before saving.</span></div>
     <div id="pv" class="preview"></div></section>`:''}
   <div class="tabs" role="tablist">${[['today','Today & week'],['lists','Lists'],['tasks','All tasks'],['people','People']].map(([k,l])=>`<button class="tab" role="tab" aria-selected="${view===k}" data-v="${k}">${l}</button>`).join('')}</div>
   <section id="main"></section>
   ${P.length&&view!=='lists'?`<button class="btn fab" id="add">+ Add task</button>`:''}`;
   document.querySelectorAll('.tab').forEach(b=>b.onclick=()=>{view=b.dataset.v;render()});
-  if($('#inst')) $('#inst').onclick=async()=>{const e=installEvt;installEvt=null;await e.prompt();render()};
-  if($('#iosx')) $('#iosx').onclick=()=>{IOS_TIP=false;localStorage.setItem('pp-ios','1');render()};
+  if($('#pgo')) $('#pgo').onclick=()=>{view='people';render();$('#pcard')?.scrollIntoView()};
+  if($('#pno')) $('#pno').onclick=()=>{localStorage.setItem('pp-nopush','1');render()};
   if($('#aib')) $('#aib').onclick=aiPlan;
-  if($('#logout')) $('#logout').onclick=async()=>{await fetch('/api/logout',{method:'POST'});S=null;login()};
+  if($('#logout')) $('#logout').onclick=async()=>{await pushStop().catch(()=>{});await fetch('/api/logout',{method:'POST'});S=null;login()};
   if($('#reset')) $('#reset').onclick=()=>{localStorage.removeItem('pp-demo');DD=null;preview=null;refresh()};
   if($('#add')) $('#add').onclick=()=>editTask();
   if(!P.length){view='people'}
@@ -265,8 +316,8 @@ function renderTasks(){
   const T=S.tasks.slice().sort((a,b)=>a.time.localeCompare(b.time));
   $('#main').innerHTML=`<div class="card">${T.length?`<table class="tasks"><tbody>${T.map(t=>`<tr class="${t.active?'':'off'}">
    <td style="font-size:22px">${ICON[t.category]||''}</td>
-   <td><b>${esc(t.title)}</b><div class="hint">${esc(t.time)} ${esc(pname(t.forPerson))}'s time · ${repeatText(t)}${t.remindBefore?` · remind ${t.remindBefore>=60?t.remindBefore/60+'h':t.remindBefore+'m'} before`:''}</div>
-   <div class="hint">Emails: ${t.notify.map(pname).join(', ')||'nobody'}</div></td>
+   <td><b>${esc(t.title)}</b><div class="hint">${esc(t.time)} ${esc(pname(t.forPerson))}'s time · ${repeatText(t)}${t.remindBefore?` · remind ${t.remindBefore>=60?t.remindBefore/60+'h':t.remindBefore+'m'} before`:''}${t.alertAfter?` · ⚠️ alert after ${t.alertAfter>=60?t.alertAfter/60+'h':t.alertAfter+'m'}`:''}</div>
+   <div class="hint">Reminds: ${t.notify.map(pname).join(', ')||'nobody'}</div></td>
    <td style="text-align:right;white-space:nowrap"><button class="btn small ghost" data-e="${t.id}">Edit</button> <button class="btn small ghost" data-x="${t.id}" aria-label="Delete ${esc(t.title)}">🗑</button></td></tr>`).join('')}</tbody></table>`:`<div class="empty">No tasks yet. Type a sentence above or press “+ Add task”.</div>`}</div>`;
   document.querySelectorAll('[data-e]').forEach(b=>b.onclick=()=>editTask(S.tasks.find(t=>t.id===b.dataset.e)));
   document.querySelectorAll('[data-x]').forEach(b=>b.onclick=async()=>{if(!confirm('Delete this task?'))return;try{await api('/api/tasks/delete',{id:b.dataset.x});toast('Deleted');refresh()}catch(e){toast(e.message)}});
@@ -289,18 +340,19 @@ function personForm(p,i){
    <label class="f">Who<select name="relation">${[['me','Me'],['parent','Parent'],['family','Other family']].map(([v,l])=>`<option value="${v}" ${p.relation===v?'selected':''}>${l}</option>`).join('')}</select></label>
    <label class="f">Time zone<select name="tz" required>${tzOptions(p.tz)}</select></label>
    <label class="f">Morning plan email<select name="summaryHour"><option value="-1">Off</option>${Array.from({length:24},(_,h)=>`<option value="${h}" ${p.summaryHour===h?'selected':''}>${(h%12||12)}:00 ${h<12?'AM':'PM'}</option>`).join('')}</select></label>
-  </div>${p.id&&!S.demo?`<p class="hint" style="margin:8px 0 0">${!p.email?'📭 No email, so no reminders':p.unsubscribed?'🔕 Turned emails off':p.confirmed?'✅ Confirmed, gets emails':'⏳ Invitation sent, waiting for them to confirm'}</p>`:''}<div class="row" style="margin-top:10px">${p.id&&(S.demo||(p.confirmed&&!p.unsubscribed))?`<button class="btn small ghost" data-test="${p.id}">Send test email</button><button class="btn small ghost" data-morn="${p.id}">Send today's plan</button>`:''}<button class="btn small ghost" data-rm="${i}">Remove</button></div></div>`;
+  </div>${p.id&&!S.demo?`<p class="hint" style="margin:8px 0 0">${!p.email?'📭 No email. Reminders only on devices with notifications on':p.unsubscribed?'🔕 Turned emails off':p.confirmed?'✅ Confirmed, gets emails':'⏳ Invitation sent, waiting for them to confirm'}</p>`:''}<div class="row" style="margin-top:10px">${p.id&&(S.demo||(p.confirmed&&!p.unsubscribed))?`<button class="btn small ghost" data-test="${p.id}">Send test email</button><button class="btn small ghost" data-morn="${p.id}">Send today's plan</button>`:''}<button class="btn small ghost" data-rm="${i}">Remove</button></div></div>`;
 }
 function renderPeople(){
   const list=S.people.length?S.people:[{name:'',email:'',relation:'me',tz:Intl.DateTimeFormat().resolvedOptions().timeZone,summaryHour:7},{name:'Mom',email:'',relation:'parent',tz:'Asia/Kolkata',summaryHour:7}];
-  $('#main').innerHTML=`<div class="card"><h2 style="font-size:20px">People</h2><p class="hint">Add yourself and your parents. Each person gets reminder emails in their own time zone.</p>
+  $('#main').innerHTML=`${pushCard()}<div class="card"><h2 style="font-size:20px">People</h2><p class="hint">Add yourself and your parents. Each person gets reminders in their own time zone.</p>
    <form id="pf">${list.map(personForm).join('')}
    <div class="row"><button type="button" class="btn ghost" id="addp">+ Add person</button><button class="btn">Save people</button></div></form>
    <p class="hint" style="margin-top:14px">${S.demo?'':'Email is optional. When you save, each new person with an email gets one email asking them to confirm. Nothing else is sent to them until they say yes. '}Tip: the first email may land in Spam or Promotions. Ask your parents to mark it “Not spam” so reminders reach the inbox.</p></div>
-   ${S.demo?'':`<div class="card"><h2 style="font-size:20px">Your account</h2><p class="hint">Family name: <b>${esc(S.account.family)}</b> · AI requests left today: ${S.account.aiLeft}</p>
+   ${S.demo?'':`<div class="card"><h2 style="font-size:20px">Your account</h2><p class="hint">Family name: <b>${esc(S.account.family)}</b></p>
    <details style="margin-top:10px"><summary class="hint">Change family password</summary><form id="cpf" class="grid" style="margin-top:8px"><label class="f">Current password<input id="cp0" type="password" autocomplete="current-password" required></label><label class="f">New password<input id="cp1" type="password" autocomplete="new-password" minlength="8" required></label><div class="row" style="align-items:end"><button class="btn">Change password</button></div></form></details>${PRIVACY}
    <details style="margin-top:10px"><summary class="hint">Delete my account</summary><p class="hint">This deletes your planner, everyone in it and all tasks. It can't be undone. Type your family name to confirm.</p>
    <form id="delf" class="row"><input id="delc" style="flex:1;border:2px solid var(--line);border-radius:12px;padding:9px 10px;background:var(--bg);min-height:44px"><button class="btn">Delete everything</button></form></details></div>`}`;
+  wirePush();
   const collect=()=>[...document.querySelectorAll('.person')].map((el,i)=>{const g=n=>el.querySelector(`[name=${n}]`).value.trim();return{id:(S.people[i]||{}).id,name:g('name'),email:g('email'),relation:g('relation'),tz:g('tz'),summaryHour:+g('summaryHour')}});
   $('#addp').onclick=()=>{S.people=collect();S.people.push({name:'',email:'',relation:'parent',tz:'Asia/Kolkata',summaryHour:7});renderPeople()};
   document.querySelectorAll('[data-rm]').forEach(b=>b.onclick=()=>{const l=collect();l.splice(+b.dataset.rm,1);S.people=l;renderPeople()});
@@ -320,8 +372,9 @@ function taskFields(t){
    <label class="f rdate">Date<input name="date" type="date" value="${esc(r.date||new Date().toISOString().slice(0,10))}"></label>
    <div class="f rdays" style="grid-column:1/-1"><span class="hint">Weekdays</span><div class="days">${DAYN.map((d,i)=>`<label><input type="checkbox" name="d${i}" ${(r.days||[]).includes(i)?'checked':''}>${d}</label>`).join('')}</div></div>
    <label class="f">Remind<select name="remindBefore">${[[0,'At the time'],[5,'5 min before'],[10,'10 min before'],[15,'15 min before'],[30,'30 min before'],[60,'1 hour before'],[120,'2 hours before'],[1440,'1 day before']].map(([v,l])=>`<option value="${v}" ${+(t.remindBefore||0)===v?'selected':''}>${l}</option>`).join('')}</select></label>
+   <label class="f">Alert family if not done<select name="alertAfter">${[[0,'Off'],[15,'After 15 min'],[30,'After 30 min'],[60,'After 1 hour'],[120,'After 2 hours']].map(([v,l])=>`<option value="${v}" ${+(t.alertAfter||0)===v?'selected':''}>${l}</option>`).join('')}</select></label>
    <label class="f">Type<select name="category">${Object.keys(ICON).map(c=>`<option value="${c}" ${t.category===c?'selected':''}>${ICON[c]} ${c}</option>`).join('')}</select></label>
-   <div class="f" style="grid-column:1/-1"><span class="hint">Email the reminder to</span><div class="days">${P.map(p=>`<label><input type="checkbox" name="n_${p.id}" ${(t.notify||P.map(x=>x.id)).includes(p.id)?'checked':''}>${esc(p.name)}</label>`).join('')}</div></div>
+   <div class="f" style="grid-column:1/-1"><span class="hint">Send the reminder to</span><div class="days">${P.map(p=>`<label><input type="checkbox" name="n_${p.id}" ${(t.notify||P.map(x=>x.id)).includes(p.id)?'checked':''}>${esc(p.name)}</label>`).join('')}</div></div>
    <label class="f" style="grid-column:1/-1">Notes<input name="notes" value="${esc(t.notes||'')}"></label>
    <label class="days" style="grid-column:1/-1"><input type="checkbox" name="active" ${t.active===false?'':'checked'}> Active (uncheck to pause)</label></div>`;
 }
@@ -329,7 +382,7 @@ function readTask(root,base){
   const g=n=>root.querySelector(`[name=${n}]`); const type=g('rtype').value;
   return {...base,title:g('title').value,forPerson:g('forPerson').value,time:g('time').value,
     repeat:type==='once'?{type,date:g('date').value}:type==='weekly'?{type,days:DAYN.map((_,i)=>i).filter(i=>g('d'+i).checked)}:{type},
-    remindBefore:+g('remindBefore').value,category:g('category').value,notes:g('notes').value,
+    remindBefore:+g('remindBefore').value,alertAfter:+g('alertAfter').value,category:g('category').value,notes:g('notes').value,
     notify:S.people.filter(p=>g('n_'+p.id).checked).map(p=>p.id),active:g('active').checked};
 }
 function syncRepeat(root){const t=root.querySelector('[name=rtype]').value;root.querySelector('.rdate').hidden=t!=='once';root.querySelector('.rdays').hidden=t!=='weekly'}
@@ -338,6 +391,7 @@ function editTask(t){
   d.innerHTML=`<form method="dialog" id="tf"><h2 style="font-size:22px;margin-bottom:12px">${t.id?'Edit task':'New task'}</h2>${taskFields(t)}
    <div class="row" style="margin-top:16px;justify-content:flex-end"><button type="button" class="btn ghost" id="tc">Cancel</button><button class="btn" value="ok">Save</button></div></form>`;
   syncRepeat(d); d.querySelector('[name=rtype]').onchange=()=>syncRepeat(d);
+  if(!t.id) d.querySelector('[name=category]').onchange=e=>{const a=d.querySelector('[name=alertAfter]');if(e.target.value==='medicine'&&a.value==='0')a.value='30'};
   $('#tc').onclick=()=>d.close();
   $('#tf').onsubmit=async e=>{e.preventDefault();try{await api('/api/tasks',{task:readTask(d,{id:t.id})});d.close();toast('Saved ✓');refresh()}catch(er){toast(er.message)}};
   d.showModal();
@@ -351,20 +405,20 @@ async function aiPlan(){
 }
 function renderPreview(){
   const pv=$('#pv'); if(!pv||!preview) return;
-  pv.innerHTML=(preview.sample?`<div class="banner">✨ Sample AI result (the demo does not call the AI). In the real planner, Claude reads exactly what you typed.</div>`:'')+(preview.question?`<div class="banner">🤔 ${esc(preview.question)}</div>`:'')+
+  pv.innerHTML=(preview.note?`<div class="banner">💡 ${esc(preview.note)}</div>`:'')+(preview.question?`<div class="banner">🤔 ${esc(preview.question)}</div>`:'')+
    preview.tasks.map((t,i)=>{const tt={...t,repeat:{type:t.repeatType,date:t.date,days:t.days},active:true};
-    return `<div class="pt" data-i="${i}"><details><summary><b>${ICON[t.category]||''} ${esc(t.title)}</b> <span class="hint">· ${esc(t.time)} ${esc(pname(t.forPerson))}'s time · ${repeatText(tt)} · emails ${t.notify.map(pname).join(', ')}</span></summary><div style="margin-top:10px">${taskFields(tt)}</div></details></div>`}).join('')+
+    return `<div class="pt" data-i="${i}"><details><summary><b>${ICON[t.category]||''} ${esc(t.title)}</b> <span class="hint">· ${esc(t.time)} ${esc(pname(t.forPerson))}'s time · ${repeatText(tt)} · reminds ${t.notify.map(pname).join(', ')}</span></summary><div style="margin-top:10px">${taskFields(tt)}</div></details></div>`}).join('')+
    (preview.tasks.length?`<div class="row" style="margin-top:8px"><button class="btn" id="pvok">Add ${preview.tasks.length} task${preview.tasks.length>1?'s':''}</button><button class="btn ghost" id="pvno">Discard</button><span class="hint">Tap a task to change it.</span></div>`:'');
   pv.querySelectorAll('.pt').forEach(el=>syncRepeat(el)); pv.querySelectorAll('[name=rtype]').forEach(s=>s.onchange=()=>syncRepeat(s.closest('.pt')));
   if($('#pvno')) $('#pvno').onclick=()=>{preview=null;pv.innerHTML=''};
-  if($('#pvok')) $('#pvok').onclick=async()=>{try{await api('/api/tasks',{tasks:[...pv.querySelectorAll('.pt')].map(el=>readTask(el,{}))});preview=null;$('#aiq').value='';toast('Added ✓');refresh()}catch(e){toast(e.message)}};
+  if($('#pvok')) $('#pvok').onclick=async()=>{try{await api('/api/tasks',{tasks:[...pv.querySelectorAll('.pt')].map(el=>readTask(el,{}))});const left=preview.unclear||'';preview=null;$('#aiq').value='';toast('Added ✓');await refresh();if(left&&$('#aiq'))$('#aiq').value=left}catch(e){toast(e.message)}};
 }
 
 if(DEMO) document.title='Family Planner demo';
 const PATH=location.pathname.replace(/\/$/,'');
 if(PATH==='/signin') signinPage();
 else if(PATH==='/confirm'||PATH==='/unsubscribe') personLinkPage(PATH.slice(1));
-else refresh().catch(e=>{if(e.message==='login')return;toast(e.message);if(!navigator.onLine){$('#app').innerHTML='<div class="login card"><h1>🌷 Family Planner</h1><p class="hint">You are offline. Your plan will show when you are back online.</p></div>';addEventListener('online',()=>location.reload())}});
+else refresh().then(()=>pushSync().catch(()=>{})).catch(e=>{if(e.message==='login')return;toast(e.message);if(!navigator.onLine){$('#app').innerHTML='<div class="login card"><h1>🌷 Family Planner</h1><p class="hint">You are offline. Your plan will show when you are back online.</p></div>';addEventListener('online',()=>location.reload())}});
 setInterval(()=>{if(S&&!document.querySelector('dialog[open]')&&!preview&&document.activeElement?.tagName!=='INPUT'&&document.activeElement?.tagName!=='TEXTAREA')refresh().catch(()=>{})},60000);
 </script>
 </body>

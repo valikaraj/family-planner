@@ -2,22 +2,24 @@
 // signs people in with one-time email links, and every minute emails the reminders and morning plans that are due.
 import {
   type Data, type Person, type Task, type Occurrence, type Repeat,
-  addDays, agendaFor, dueReminders, emptyData, fmtDay, fmtTime, validTz, zoned,
+  addDays, agendaFor, alertPeople, dueReminders, missedTasks, emptyData, fmtDay, fmtTime, validTz, zoned,
 } from "./schedule.ts";
 import { applyListOp, cleanLists, starterLists } from "./lists.ts";
 import { httpsRedirect, secure } from "./security.ts";
 import { mergePeople } from "./people.ts";
-import { parseTasks, morningNote } from "./ai.ts";
+import { morningHello, parseText } from "./parse.ts";
+import { okEndpoint, okKeys, sendPush, type PushSub } from "./push.ts";
 import { layout, row, sendMail, esc } from "./email.ts";
 
 export interface Env {
   DB: D1Database;
   ASSETS: Fetcher;
-  ANTHROPIC_API_KEY?: string;
+  VAPID_PUBLIC_KEY?: string;
+  VAPID_PRIVATE_KEY?: string;
+  DEV_PUSH_ANY?: string;
   BREVO_API_KEY?: string;
   SENDER_EMAIL?: string;
   MAX_FAMILIES?: string;
-  AI_PER_DAY?: string;
   EMAIL_PER_DAY?: string;
   EMAIL_GLOBAL_PER_DAY?: string;
   DEV_PRINT_EMAILS?: string;
@@ -106,13 +108,14 @@ async function once(env: Env, key: string) {
 }
 
 /* ---------- sessions ---------- */
-interface Session { familyId: string; handle: string; }
+interface Session { familyId: string; handle: string; sid: string; }
 async function session(req: Request, env: Env): Promise<Session | null> {
   const c = /(?:^|;\s*)pps=([a-f0-9]{48})/.exec(req.headers.get("cookie") || "");
   if (!c) return null;
-  const r = await env.DB.prepare("SELECT s.family_id, f.handle FROM sessions s JOIN families f ON f.id = s.family_id WHERE s.id_hash = ? AND s.expires_at > ?").bind(await sha(c[1]), Date.now())
+  const sid = await sha(c[1]);
+  const r = await env.DB.prepare("SELECT s.family_id, f.handle FROM sessions s JOIN families f ON f.id = s.family_id WHERE s.id_hash = ? AND s.expires_at > ?").bind(sid, Date.now())
     .first<{ family_id: string; handle: string }>();
-  return r ? { familyId: r.family_id, handle: r.handle } : null;
+  return r ? { familyId: r.family_id, handle: r.handle, sid } : null;
 }
 
 /* ---------- validation ---------- */
@@ -154,6 +157,7 @@ function cleanTask(t: any, people: Person[]): Task | string {
     notify: [...new Set((t?.notify || []).filter((id: string) => ids.has(id)))] as string[],
     category: cats.includes(t?.category) ? t.category : "other",
     active: t?.active !== false,
+    alertAfter: [15, 30, 60, 120].includes(Number(t?.alertAfter)) ? Number(t.alertAfter) : 0,
   };
 }
 /** What the browser may see about a person (never the link token). */
@@ -205,11 +209,7 @@ async function sendReminder(env: Env, origin: string, fid: string, d: Data, o: O
 async function sendMorning(env: Env, origin: string, fid: string, d: Data, p: Person, ymd: string) {
   const items = agendaFor(d, p, ymd);
   const lines = items.map(o => `${fmtTime(o.at, p.tz)} ${o.task.title}`);
-  let note = "";
-  if (env.ANTHROPIC_API_KEY && (await take(env, fid, "ai", num(env.AI_PER_DAY, 20) + 10))) {
-    try { note = await morningNote(env.ANTHROPIC_API_KEY, p, lines); } catch (e) { console.warn("morning note failed", e); }
-  }
-  if (!note) note = items.length ? `You have ${items.length} thing${items.length > 1 ? "s" : ""} planned today.` : "Nothing is planned today. Enjoy the day!";
+  const note = morningHello(items.length, items[0] && fmtTime(items[0].at, p.tz), items[0]?.task.title);
   const body = `<p style="margin:0 0 14px;font-size:15px;line-height:1.5">${esc(note)}</p>` +
     items.map(o => row(fmtTime(o.at, p.tz), `${ICON[o.task.category] || ""} ${o.task.title}`, o.task.notes)).join("");
   await sendLimited(env, fid, () => sendMail(env, p, `☀️ ${p.name}'s plan for ${fmtDay(ymd)}`, layout(`Good morning, ${p.name}!`, body, origin, linkFor(origin, "unsubscribe", fid, p)), [note, ...lines, "", "Stop these emails: " + linkFor(origin, "unsubscribe", fid, p)].join("\n")));
@@ -219,6 +219,34 @@ async function sendInvite(env: Env, origin: string, fid: string, owner: string, 
   const body = `<p style="font-size:15px;line-height:1.55;margin:0">${esc(owner)} added you to their Family Planner, so you can get reminders and a short morning plan by email.</p>
 <p style="font-size:15px;line-height:1.55">Nothing is sent until you agree. If you don't know this person, just ignore this email.</p>`;
   await sendLimited(env, fid, () => sendMail(env, p, `${owner} added you to their Family Planner`, layout(`Hi ${p.name}!`, body, linkFor(origin, "confirm", fid, p), undefined, "Yes, send me reminders"), `${owner} added you to their Family Planner. Confirm: ${linkFor(origin, "confirm", fid, p)}`));
+}
+
+/* ---------- notifications ---------- */
+interface PushMessage { title: string; body: string; tag: string; done?: { taskId: string; ymd: string }; }
+/** Sends to every device of one person. Returns how many got it; `failed` if a push service had a problem. */
+async function pushTo(env: Env, fid: string, pid: string, msg: PushMessage): Promise<{ sent: number; failed: boolean }> {
+  const out = { sent: 0, failed: false };
+  if (!env.VAPID_PUBLIC_KEY || !env.VAPID_PRIVATE_KEY) return out;
+  const subs = await env.DB.prepare("SELECT endpoint, p256dh, auth FROM push_subs WHERE family_id = ? AND person_id = ?").bind(fid, pid).all<PushSub>();
+  await Promise.all(subs.results.map(async sub => {
+    try {
+      if (await sendPush(sub, msg, { publicKey: env.VAPID_PUBLIC_KEY!, privateKey: env.VAPID_PRIVATE_KEY!, subject: ORIGIN }) === "sent") out.sent++;
+      else await env.DB.prepare("DELETE FROM push_subs WHERE endpoint = ?").bind(sub.endpoint).run();
+    } catch (e) { out.failed = true; console.warn("push failed", (e as Error).message); }
+  }));
+  return out;
+}
+const forget = (env: Env, key: string) => env.DB.prepare("DELETE FROM sent WHERE key = ?").bind(key).run();
+
+async function sendMissed(env: Env, origin: string, fid: string, d: Data, o: Occurrence, to: Person): Promise<boolean> {
+  const forP = d.people.find(p => p.id === o.task.forPerson)!, late = `${o.task.alertAfter} min`;
+  const when = fmtTime(o.at, to.tz) + (forP.tz !== to.tz ? ` your time (${fmtTime(o.at, forP.tz)} for ${forP.name})` : "");
+  const text = `Not checked off ${late} after ${when}. You may want to check with ${forP.id === to.id ? "your family" : forP.name}.`;
+  const r = await pushTo(env, fid, to.id, { title: `⚠️ Not done yet: ${o.task.title}`, body: text, tag: `x:${o.task.id}:${o.ymd}`, done: { taskId: o.task.id, ymd: o.ymd } });
+  if (r.sent) return true;
+  if (!canEmail(to)) { if (r.failed) throw new Error("no device could be reached"); return false; }
+  await sendLimited(env, fid, () => sendMail(env, to, `⚠️ Not done yet: ${o.task.title}`, layout("Not done yet: " + o.task.title, `<p style="font-size:16px;margin:0">${esc(text)}</p>`, origin, linkFor(origin, "unsubscribe", fid, to)), `${o.task.title}: ${text}\n\nStop these emails: ${linkFor(origin, "unsubscribe", fid, to)}`));
+  return true;
 }
 
 const ORIGIN = "https://parent-planner.parent-planner.workers.dev";
@@ -231,11 +259,28 @@ async function runSchedule(env: Env, now: Date) {
     for (const o of dueReminders(d, now, 3 * 60000)) {      // 3-minute window tolerates a skipped run
       if (d.done[`${o.task.id}|${o.ymd}`]) continue;
       for (const pid of o.task.notify) {
-        const to = d.people.find(p => p.id === pid); if (!to || !canEmail(to)) continue;
+        const to = d.people.find(p => p.id === pid); if (!to) continue;
+        const pkey = `p:${f.id}:${o.task.id}:${o.ymd}:${pid}`;
+        if (await once(env, pkey)) {
+          const forP = d.people.find(p => p.id === o.task.forPerson)!;
+          const when = fmtTime(o.at, to.tz) + (forP.tz !== to.tz ? ` (${fmtTime(o.at, forP.tz)} for ${forP.name})` : "");
+          const r = await pushTo(env, f.id, pid, { title: `${ICON[o.task.category] || ""} ${o.task.title}`.trim(), body: [when, o.task.notes].filter(Boolean).join(" · "), tag: `r:${o.task.id}:${o.ymd}`, done: { taskId: o.task.id, ymd: o.ymd } });
+          if (r.sent) sent.push(pkey); else if (r.failed) await forget(env, pkey);      // try again next minute
+        }
+        if (!canEmail(to)) continue;
         const key = `r:${f.id}:${o.task.id}:${o.ymd}:${pid}`;
         if (!(await once(env, key))) continue;
         try { await sendReminder(env, ORIGIN, f.id, d, o, to); sent.push(key); }
         catch (e) { console.error("reminder failed", key, e); await env.DB.prepare("DELETE FROM sent WHERE key = ?").bind(key).run(); }
+      }
+    }
+    for (const o of missedTasks(d, now, 3 * 60000)) {
+      for (const pid of alertPeople(d, o.task)) {
+        const to = d.people.find(p => p.id === pid); if (!to) continue;
+        const key = `x:${f.id}:${o.task.id}:${o.ymd}:${pid}`;
+        if (!(await once(env, key))) continue;
+        try { if (await sendMissed(env, ORIGIN, f.id, d, o, to)) sent.push(key); }
+        catch (e) { console.error("missed alert failed", key, (e as Error).message); await forget(env, key); }
       }
     }
     for (const p of d.people) {
@@ -254,6 +299,7 @@ async function runSchedule(env: Env, now: Date) {
       env.DB.prepare("DELETE FROM sent WHERE at < ?").bind(t - 4 * DAY_MS),
       env.DB.prepare("DELETE FROM login_tokens WHERE expires_at < ?").bind(t),
       env.DB.prepare("DELETE FROM sessions WHERE expires_at < ?").bind(t),
+      env.DB.prepare("DELETE FROM push_subs WHERE sid_hash NOT IN (SELECT id_hash FROM sessions)"),
       env.DB.prepare("DELETE FROM usage WHERE day < ?").bind(addDays(today(), -3)),
     ]);
   }
@@ -287,7 +333,12 @@ export default {
       const done: Record<string, true> = {};
       for (const k of Object.keys(body?.done || {}).slice(0, 500)) if (/^[a-z0-9-]{1,40}\|\d{4}-\d{2}-\d{2}$/.test(k)) done[k] = true;
       const dd: Data = { people: people as Person[], tasks: tasks as Task[], done };
-      return json({ people: dd.people.map(publicPerson), tasks: dd.tasks, done, agenda: agendaView(dd, new Date()), features: { ai: true, email: false }, demo: true });
+      return json({ people: dd.people.map(publicPerson), tasks: dd.tasks, done, agenda: agendaView(dd, new Date()), features: { email: false, pushKey: "" }, demo: true });
+    }
+    if (route === "POST /api/demo/parse") {
+      const people = (Array.isArray(body?.people) ? body.people : []).slice(0, 8).map((p: any) => cleanPerson(p)).filter((p: any) => typeof p !== "string") as Person[];
+      if (!people.length) return json({ error: "Add a person first." }, 400);
+      return json(parseText(String(body?.text || "").slice(0, 1500), people, new Date()));
     }
 
     if (route === "POST /api/demo/lists") {
@@ -360,6 +411,7 @@ export default {
       if (!f) return json({ error: "This planner no longer exists." }, 400);
       await env.DB.batch([
         env.DB.prepare("UPDATE families SET password_hash = ? WHERE id = ?").bind(await hashPassword(pw), row.fid),
+        env.DB.prepare("DELETE FROM push_subs WHERE family_id = ?").bind(row.fid),
         env.DB.prepare("DELETE FROM sessions WHERE family_id = ?").bind(row.fid),          // log out every device
         env.DB.prepare("DELETE FROM usage WHERE scope = ? AND kind = 'fail'").bind("fam:" + f.handle),
       ]);
@@ -382,7 +434,7 @@ export default {
 
     if (route === "POST /api/logout") {
       const c = /(?:^|;\s*)pps=([a-f0-9]{48})/.exec(req.headers.get("cookie") || "");
-      if (c) await env.DB.prepare("DELETE FROM sessions WHERE id_hash = ?").bind(await sha(c[1])).run();
+      if (c) { const sid = await sha(c[1]); await env.DB.batch([env.DB.prepare("DELETE FROM push_subs WHERE sid_hash = ?").bind(sid), env.DB.prepare("DELETE FROM sessions WHERE id_hash = ?").bind(sid)]); }
       return json({ ok: true }, 200, { "set-cookie": "pps=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0" });
     }
 
@@ -401,8 +453,8 @@ export default {
       case "GET /api/state":
         return json({
           people: d.people.map(publicPerson), tasks: d.tasks, agenda: agendaView(d, now), lists: d.lists ?? starterLists(),
-          account: { family: s.handle, aiLeft: Math.max(0, num(env.AI_PER_DAY, 20) - (await used(env, s.familyId, "ai"))) },
-          features: { ai: !!env.ANTHROPIC_API_KEY, email: !!(env.BREVO_API_KEY && env.SENDER_EMAIL) },
+          account: { family: s.handle },
+          features: { email: !!(env.BREVO_API_KEY && env.SENDER_EMAIL), pushKey: env.VAPID_PRIVATE_KEY ? env.VAPID_PUBLIC_KEY ?? "" : "" },
         });
 
       case "PUT /api/people": {
@@ -459,11 +511,28 @@ export default {
         });
       }
       case "POST /api/parse": {
-        if (!env.ANTHROPIC_API_KEY) return json({ error: "AI is not set up on this planner." }, 400);
         const text = String(body?.text || "").trim().slice(0, 1500); if (!text) return json({ error: "Type what to plan." }, 400);
-        if (!(await take(env, s.familyId, "ai", num(env.AI_PER_DAY, 20)))) return json({ error: "You've used today's AI requests. Use “+ Add task”, or try again tomorrow." }, 429);
-        try { return json(await parseTasks(env.ANTHROPIC_API_KEY, text, d.people, now)); }
-        catch (e: any) { console.error(e); return json({ error: "The AI could not read that. " + (e?.message || "") }, 502); }
+        return json(parseText(text, d.people, now));
+      }
+      case "POST /api/push": {                              // this device wants notifications for one person
+        const { endpoint, p256dh, auth, personId } = body ?? {};
+        if (!okKeys(p256dh, auth) || !(okEndpoint(endpoint) || (env.DEV_PUSH_ANY === "1" && /^http:\/\/127\.0\.0\.1:/.test(endpoint)))) return json({ error: "This browser's notifications are not supported." }, 400);
+        if (!d.people.some(p => p.id === personId)) return json({ error: "Pick whose device this is." }, 400);
+        const n = (await env.DB.prepare("SELECT COUNT(*) AS n FROM push_subs WHERE family_id = ? AND endpoint <> ?").bind(s.familyId, endpoint).first<{ n: number }>())?.n ?? 0;
+        if (n >= 20) return json({ error: "Up to 20 devices per family." }, 400);
+        await env.DB.prepare(`INSERT INTO push_subs (endpoint, family_id, person_id, p256dh, auth, sid_hash, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT (endpoint) DO UPDATE SET family_id = excluded.family_id, person_id = excluded.person_id, p256dh = excluded.p256dh, auth = excluded.auth, sid_hash = excluded.sid_hash`)
+          .bind(endpoint, s.familyId, personId, p256dh, auth, s.sid, Date.now()).run();
+        return json({ ok: true });
+      }
+      case "POST /api/push/off":
+        await env.DB.prepare("DELETE FROM push_subs WHERE family_id = ? AND endpoint = ?").bind(s.familyId, String(body?.endpoint || "")).run();
+        return json({ ok: true });
+      case "POST /api/push/test": {
+        const p = d.people.find(x => x.id === body?.personId); if (!p) return json({ error: "Unknown person." }, 400);
+        if (!(await take(env, s.familyId, "pushtest", 30))) return json({ error: "Enough tests for today." }, 429);
+        const r = await pushTo(env, s.familyId, p.id, { title: "🔔 It works!", body: `Reminders for ${p.name} will look like this.`, tag: "test" });
+        return r.sent ? json({ ok: true }) : json({ error: r.failed ? "The notification service had a problem. Try again." : "No device is set up for this person." }, 502);
       }
       case "POST /api/test-email": {
         const p = d.people.find(x => x.id === body?.personId); if (!p) return json({ error: "Unknown person." }, 400);
@@ -478,10 +547,10 @@ export default {
         const f = await env.DB.prepare("SELECT password_hash FROM families WHERE id = ?").bind(s.familyId).first<{ password_hash: string | null }>();
         if (!(await checkPassword(String(body?.current || ""), f?.password_hash ?? null))) return json({ error: "The current password is wrong." }, 400);
         const bad = pwProblem(String(body?.password || "")); if (bad) return json({ error: bad }, 400);
-        const here = /(?:^|;\s*)pps=([a-f0-9]{48})/.exec(req.headers.get("cookie") || "")![1];
         await env.DB.batch([
           env.DB.prepare("UPDATE families SET password_hash = ? WHERE id = ?").bind(await hashPassword(String(body.password)), s.familyId),
-          env.DB.prepare("DELETE FROM sessions WHERE family_id = ? AND id_hash <> ?").bind(s.familyId, await sha(here)),   // log out every other device
+          env.DB.prepare("DELETE FROM sessions WHERE family_id = ? AND id_hash <> ?").bind(s.familyId, s.sid),   // log out every other device
+          env.DB.prepare("DELETE FROM push_subs WHERE family_id = ? AND sid_hash <> ?").bind(s.familyId, s.sid),
           env.DB.prepare("DELETE FROM login_tokens WHERE email = ?").bind(s.familyId),                                     // cancel unused reset links
         ]);
         return json({ ok: true });
@@ -490,6 +559,7 @@ export default {
         if (normHandle(body?.confirm) !== s.handle) return json({ error: "Type your family name to confirm." }, 400);
         await env.DB.batch([
           env.DB.prepare("DELETE FROM families WHERE id = ?").bind(s.familyId),
+          env.DB.prepare("DELETE FROM push_subs WHERE family_id = ?").bind(s.familyId),
           env.DB.prepare("DELETE FROM users WHERE family_id = ?").bind(s.familyId),
           env.DB.prepare("DELETE FROM sessions WHERE family_id = ?").bind(s.familyId),
           env.DB.prepare("DELETE FROM sent WHERE key LIKE ?").bind(`%:${s.familyId}:%`),
