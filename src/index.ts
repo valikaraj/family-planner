@@ -4,6 +4,7 @@ import {
   type Data, type Person, type Task, type Occurrence, type Repeat,
   addDays, agendaFor, dueReminders, emptyData, fmtDay, fmtTime, validTz, zoned,
 } from "./schedule.ts";
+import { applyListOp, cleanLists, starterLists, type FamilyList } from "./lists.ts";
 import { parseTasks, morningNote } from "./ai.ts";
 import { layout, row, sendMail, esc } from "./email.ts";
 
@@ -70,7 +71,23 @@ async function loadFamily(env: Env, fid: string): Promise<Data | null> {
 async function saveFamily(env: Env, fid: string, d: Data) {
   const cutoff = addDays(today(), -45);                 // keep 45 days of check marks
   for (const k of Object.keys(d.done)) if (k.split("|")[1] < cutoff) delete d.done[k];
-  await env.DB.prepare("UPDATE families SET data = ?, updated_at = ? WHERE id = ?").bind(JSON.stringify(d), Date.now(), fid).run();
+  // Lists are saved by changeLists, so keep whatever is in the database now instead of this request's older copy.
+  const { lists, ...rest } = d;
+  await env.DB.prepare(`UPDATE families SET updated_at = ?1, data = CASE WHEN json_extract(data, '$.lists') IS NULL THEN ?2
+    ELSE json_set(?2, '$.lists', json(json_extract(data, '$.lists'))) END WHERE id = ?3`).bind(Date.now(), JSON.stringify(rest), fid).run();
+}
+/** Changes only the lists. Saves only if nobody else changed them meanwhile, otherwise tries again on the newer copy. */
+async function changeLists(env: Env, fid: string, op: any): Promise<FamilyList[] | string> {
+  for (let i = 0; i < 8; i++) {
+    const r = await env.DB.prepare("SELECT json_extract(data, '$.lists') AS lists FROM families WHERE id = ?").bind(fid).first<{ lists: string | null }>();
+    if (!r) return "This planner no longer exists.";
+    const next = applyListOp(r.lists === null ? starterLists() : JSON.parse(r.lists), op, uid);
+    if (typeof next === "string") return next;
+    const u = await env.DB.prepare("UPDATE families SET data = json_set(data, '$.lists', json(?1)), updated_at = ?2 WHERE id = ?3 AND json_extract(data, '$.lists') IS ?4")
+      .bind(JSON.stringify(next), Date.now(), fid, r.lists).run();
+    if (u.meta.changes) return next;
+  }
+  return "Someone else is changing the lists right now. Please try again.";
 }
 
 /** Adds one to a daily counter and says whether it is still within `limit`. */
@@ -268,6 +285,11 @@ export default {
       return json({ people: dd.people.map(publicPerson), tasks: dd.tasks, done, agenda: agendaView(dd, new Date()), features: { ai: true, email: false }, demo: true });
     }
 
+    if (route === "POST /api/demo/lists") {
+      const lists = applyListOp(cleanLists(body?.lists), body?.op, uid);
+      return typeof lists === "string" ? json({ error: lists }, 400) : json({ lists });
+    }
+
     const ip = req.headers.get("cf-connecting-ip") || "unknown";
 
     if (route === "POST /api/family/create") {              // new family: family name + password, no email needed
@@ -367,7 +389,7 @@ export default {
     switch (route) {
       case "GET /api/state":
         return json({
-          people: d.people.map(publicPerson), tasks: d.tasks, agenda: agendaView(d, now),
+          people: d.people.map(publicPerson), tasks: d.tasks, agenda: agendaView(d, now), lists: d.lists ?? starterLists(),
           account: { family: s.handle, aiLeft: Math.max(0, num(env.AI_PER_DAY, 20) - (await used(env, s.familyId, "ai"))) },
           features: { ai: !!env.ANTHROPIC_API_KEY, email: !!(env.BREVO_API_KEY && env.SENDER_EMAIL) },
         });
@@ -402,6 +424,10 @@ export default {
       }
       case "POST /api/tasks/delete":
         d.tasks = d.tasks.filter(t => t.id !== body?.id); await saveFamily(env, s.familyId, d); return json({ ok: true });
+      case "POST /api/lists": {
+        const lists = await changeLists(env, s.familyId, body?.op);
+        return typeof lists === "string" ? json({ error: lists }, 400) : json({ lists });
+      }
       case "POST /api/done": {
         const k = `${body?.taskId}|${body?.ymd}`;
         if (!d.tasks.some(t => t.id === body?.taskId) || !/^\d{4}-\d{2}-\d{2}$/.test(body?.ymd)) return json({ error: "Unknown task." }, 400);

@@ -45,6 +45,10 @@ header.top h1 span{font-size:30px}
 .item .sub{font-size:13px;color:var(--mute)}
 .item.done .ti{text-decoration:line-through;color:var(--mute)}
 .item.past:not(.done) .t{color:var(--mute)}
+.lists{display:grid;gap:16px;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));align-items:start;margin-bottom:16px}.lists .card{margin:0}
+.ladd{margin:12px 0;flex-wrap:nowrap}.ladd input,#nl input,#nl select{flex:1;min-width:0;border:2px solid var(--line);border-radius:12px;padding:9px 10px;background:var(--bg);min-height:44px}#nl input{min-width:180px}
+.list .item label{display:flex;gap:12px;flex:1;min-width:0;cursor:pointer;overflow-wrap:anywhere}.list .ti{min-width:0}
+.x{border:0;background:none;color:var(--mute);cursor:pointer;min-width:36px;min-height:32px}
 .empty{color:var(--mute);padding:8px 4px}
 .preview .pt{border:2px dashed var(--acc2);border-radius:16px;padding:10px 12px;margin:8px 0;display:grid;gap:6px}
 .preview .pt b{font-size:16px}
@@ -104,20 +108,24 @@ function demoSeed(){
     {id:'eye',title:'Nanna: eye doctor',notes:'Bring old glasses and reports',forPerson:'nanna',time:'11:00',repeat:{type:'once',date:inTz('Asia/Kolkata',2)},remindBefore:60,notify:['nanna','me'],category:'doctor',active:true},
     {id:'bill',title:'Pay electricity bill',notes:'Online, before due date',forPerson:'me',time:'09:00',repeat:{type:'once',date:inTz('America/Chicago',4)},remindBefore:1440,notify:['me'],category:'bills',active:true},
     {id:'veg',title:'Order groceries for Amma',notes:'Vegetables, milk, rice',forPerson:'me',time:'20:00',repeat:{type:'weekly',days:[5]},remindBefore:15,notify:['me'],category:'errand',active:true}],
-   done:{}};
+   done:{},lists:demoLists()};
 }
+const demoLists=()=>[
+  {id:'groceries',name:'Groceries',kind:'grocery',items:[{id:'g1',text:'Milk',done:false},{id:'g2',text:'Tomatoes',done:false},{id:'g3',text:'Rice, 5 kg',done:false},{id:'g4',text:'Coriander',done:true}]},
+  {id:'todo',name:'To do',kind:'todo',items:[{id:'t1',text:'Renew passport',done:false},{id:'t2',text:'Book flight tickets for Amma',done:false}]}];
 let DD=null;
-const demoLoad=()=>{try{DD=JSON.parse(localStorage.getItem('pp-demo'))}catch(e){} if(!DD||!DD.people)DD=demoSeed()};
+const demoLoad=()=>{try{DD=JSON.parse(localStorage.getItem('pp-demo'))}catch(e){} if(!DD||!DD.people)DD=demoSeed();if(!DD.lists)DD.lists=demoLists()};
 const demoSave=()=>localStorage.setItem('pp-demo',JSON.stringify(DD));
 const nid=()=>Math.random().toString(36).slice(2,10);
 async function demoApi(path,body){
   if(!DD) demoLoad();
-  const recompute=async()=>{const r=await fetch('/api/demo/agenda',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(DD)});const j=await r.json();if(!r.ok)throw new Error(j.error||'Demo error');DD={people:j.people,tasks:j.tasks,done:j.done};demoSave();return j};
+  const recompute=async()=>{const r=await fetch('/api/demo/agenda',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(DD)});const j=await r.json();if(!r.ok)throw new Error(j.error||'Demo error');DD={people:j.people,tasks:j.tasks,done:j.done,lists:DD.lists};demoSave();return{...j,lists:DD.lists}};
   if(path==='/api/state') return recompute();
   if(path==='/api/people'){const old=JSON.stringify(DD);DD.people=body.people.map(p=>({...p,id:p.id||nid()}));const ids=new Set(DD.people.map(p=>p.id));DD.tasks=DD.tasks.filter(t=>ids.has(t.forPerson)).map(t=>({...t,notify:t.notify.filter(i=>ids.has(i))}));try{await recompute()}catch(e){DD=JSON.parse(old);throw e}return{ok:true}}
   if(path==='/api/tasks'){const old=JSON.stringify(DD);for(const t of (body.tasks||[body.task])){const x={...t,id:t.id||nid()};const i=DD.tasks.findIndex(y=>y.id===x.id);if(i>=0)DD.tasks[i]=x;else DD.tasks.push(x)}try{await recompute()}catch(e){DD=JSON.parse(old);throw e}return{ok:true}}
   if(path==='/api/tasks/delete'){DD.tasks=DD.tasks.filter(t=>t.id!==body.id);demoSave();return{ok:true}}
   if(path==='/api/done'){const k=body.taskId+'|'+body.ymd;if(body.done)DD.done[k]=true;else delete DD.done[k];demoSave();return{ok:true}}
+  if(path==='/api/lists'){const r=await fetch('/api/demo/lists',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({lists:DD.lists,op:body.op})});const j=await r.json();if(!r.ok)throw new Error(j.error||'Demo error');DD.lists=j.lists;demoSave();return j}
   if(path==='/api/test-email') throw new Error('Emails are turned off in the demo.');
   if(path==='/api/parse'){await new Promise(r=>setTimeout(r,700));return{question:'',sample:true,tasks:[
     {title:'Amma: thyroid tablet',notes:'Before breakfast, empty stomach',forPerson:'amma',time:'07:00',repeatType:'daily',date:'',days:[],remindBefore:0,notify:['amma','me'],category:'medicine'},
@@ -127,7 +135,7 @@ async function demoApi(path,body){
 
 async function refresh(){S=await api('/api/state'); if(!S.people.find(p=>p.id===who)) who=(S.people.find(p=>p.relation==='me')||S.people[0]||{}).id||''; render()}
 
-const PRIVACY=`<details class="hint" style="margin-top:14px;text-align:left"><summary>Privacy</summary><p>Your planner (names, emails, time zones and tasks) is stored on Cloudflare and is only visible to you after you log in. When you use the AI box, the sentence you type and your family's names and time zones are sent to Anthropic's Claude to create the tasks. Emails are sent through Brevo. People you add get nothing until they confirm by email, and every email has a link to stop them. You can delete your account and all its data at any time from the People tab.</p></details>`;
+const PRIVACY=`<details class="hint" style="margin-top:14px;text-align:left"><summary>Privacy</summary><p>Your planner (names, emails, time zones, tasks and lists) is stored on Cloudflare and is only visible to you after you log in. When you use the AI box, the sentence you type and your family's names and time zones are sent to Anthropic's Claude to create the tasks. Emails are sent through Brevo. People you add get nothing until they confirm by email, and every email has a link to stop them. You can delete your account and all its data at any time from the People tab.</p></details>`;
 function login(msg){
   history.replaceState(null,'','/');
   $('#app').innerHTML=`<div class="login card"><h1>🌷 Family Planner</h1><p class="hint">${msg?esc(msg):'Plan reminders for your family across time zones.'}</p>
@@ -189,21 +197,21 @@ function render(){
   <header class="top"><h1><span>🌷</span>Family Planner</h1><div class="clocks">${clocks}</div>${S.demo?'':'<button class="btn small ghost" id="logout">Log out</button>'}</header>
   ${S.demo?`<div class="banner demo"><b>Demo with a sample family.</b> Your changes stay in this browser only. No emails are sent, and the AI box shows a sample result. <button class="btn small ghost" id="reset">Reset demo</button> <a href="https://github.com/valikaraj/family-planner">View the code</a></div>`:''}
   ${warn.map(w=>`<div class="banner">${esc(w)}</div>`).join('')}
-  ${P.length?`<section class="card ai" aria-label="Plan with AI">
+  ${P.length&&view!=='lists'?`<section class="card ai" aria-label="Plan with AI">
     <h2 style="font-size:20px;margin-bottom:8px">What should I plan? ✨</h2>
     <textarea id="aiq" placeholder="e.g. Mom's BP tablet every day 8am her time. Call Mom Wed and Sun 7pm my time. Dad's eye doctor Friday 3pm."></textarea>
     <div class="row" style="margin-top:10px"><button class="btn" id="aib" ${S.features.ai?'':'disabled title="AI not connected"'}>Plan it</button><span class="hint">AI turns your words into reminders in the right time zones. Check before saving.</span></div>
     <div id="pv" class="preview"></div></section>`:''}
-  <div class="tabs" role="tablist">${[['today','Today & week'],['tasks','All tasks'],['people','People']].map(([k,l])=>`<button class="tab" role="tab" aria-selected="${view===k}" data-v="${k}">${l}</button>`).join('')}</div>
+  <div class="tabs" role="tablist">${[['today','Today & week'],['lists','Lists'],['tasks','All tasks'],['people','People']].map(([k,l])=>`<button class="tab" role="tab" aria-selected="${view===k}" data-v="${k}">${l}</button>`).join('')}</div>
   <section id="main"></section>
-  ${P.length?`<button class="btn fab" id="add">+ Add task</button>`:''}`;
+  ${P.length&&view!=='lists'?`<button class="btn fab" id="add">+ Add task</button>`:''}`;
   document.querySelectorAll('.tab').forEach(b=>b.onclick=()=>{view=b.dataset.v;render()});
   if($('#aib')) $('#aib').onclick=aiPlan;
   if($('#logout')) $('#logout').onclick=async()=>{await fetch('/api/logout',{method:'POST'});S=null;login()};
   if($('#reset')) $('#reset').onclick=()=>{localStorage.removeItem('pp-demo');DD=null;preview=null;refresh()};
   if($('#add')) $('#add').onclick=()=>editTask();
   if(!P.length){view='people'}
-  ({today:renderToday,tasks:renderTasks,people:renderPeople})[view]();
+  ({today:renderToday,lists:renderLists,tasks:renderTasks,people:renderPeople})[view]();
   if(preview) renderPreview();
 }
 
@@ -222,6 +230,24 @@ function renderToday(){
   document.querySelectorAll('.item input').forEach(c=>c.onchange=async()=>{try{await api('/api/done',{taskId:c.dataset.t,ymd:c.dataset.y,done:c.checked});c.closest('.item').classList.toggle('done',c.checked);toast(c.checked?'Nice, marked done ✓':'Unmarked')}catch(e){toast(e.message);c.checked=!c.checked}});
 }
 
+function renderLists(){
+  const L=S.lists||[];
+  $('#main').innerHTML=`<p class="hint" style="margin:0 0 12px">Everyone in the family sees the same lists. No times and no reminder emails.</p>
+  <div class="lists">${L.map(l=>{const left=l.items.filter(i=>!i.done).length,items=l.items.filter(i=>!i.done).concat(l.items.filter(i=>i.done));
+   return `<section class="card list" aria-label="${esc(l.name)}"><div class="row" style="justify-content:space-between"><h2 style="font-size:20px">${l.kind==='grocery'?'🛒':'✅'} ${esc(l.name)} <span class="hint">${left?left+' left':''}</span></h2><button class="btn small ghost" data-dl="${l.id}" aria-label="Delete list ${esc(l.name)}">🗑</button></div>
+   <form class="row ladd" data-l="${l.id}"><input name="text" maxlength="1000" autocomplete="off" aria-label="Add to ${esc(l.name)}" placeholder="${l.kind==='grocery'?'milk, eggs, rice':'Add something to do'}"><button class="btn">Add</button></form>
+   ${items.length?items.map(i=>`<div class="item ${i.done?'done':''}"><label><input type="checkbox" ${i.done?'checked':''} data-l="${l.id}" data-i="${i.id}"><span class="ti">${esc(i.text)}</span></label><button class="x" data-l="${l.id}" data-rmi="${i.id}" aria-label="Remove ${esc(i.text)}">✕</button></div>`).join(''):'<div class="empty">Nothing here yet.</div>'}
+   ${l.items.some(i=>i.done)?`<button class="btn small ghost" data-cl="${l.id}" style="margin-top:8px">Clear checked</button>`:''}</section>`}).join('')}</div>
+  <form class="card row" id="nl"><input name="name" maxlength="40" required autocomplete="off" aria-label="New list name" placeholder="New list, e.g. Pharmacy"><select name="kind" aria-label="Kind of list"><option value="grocery">🛒 Shopping</option><option value="todo">✅ To do</option></select><button class="btn ghost">+ New list</button></form>`;
+  const change=async(op,focus)=>{try{S.lists=(await api('/api/lists',{op})).lists;if(view!=='lists')return;renderLists();if(focus)document.querySelector(`.ladd[data-l="${focus}"] input`)?.focus()}catch(e){toast(e.message);if(view==='lists'&&op.type==='check')renderLists()}};
+  document.querySelectorAll('.ladd').forEach(f=>f.onsubmit=e=>{e.preventDefault();const text=f.elements.text.value.trim();if(text)change({type:'add',listId:f.dataset.l,text},f.dataset.l)});
+  document.querySelectorAll('.list input[type=checkbox]').forEach(c=>c.onchange=()=>change({type:'check',listId:c.dataset.l,itemId:c.dataset.i,done:c.checked}));
+  document.querySelectorAll('[data-rmi]').forEach(b=>b.onclick=()=>change({type:'remove',listId:b.dataset.l,itemId:b.dataset.rmi}));
+  document.querySelectorAll('[data-cl]').forEach(b=>b.onclick=()=>change({type:'clearDone',listId:b.dataset.cl}));
+  document.querySelectorAll('[data-dl]').forEach(b=>b.onclick=()=>{const l=L.find(x=>x.id===b.dataset.dl);if(confirm(`Delete the list “${l.name}” and everything in it?`))change({type:'removeList',listId:l.id})});
+  $('#nl').onsubmit=e=>{e.preventDefault();const f=e.target.elements;change({type:'addList',name:f.name.value,kind:f.kind.value})};
+}
+
 const pname=id=>(S.people.find(p=>p.id===id)||{}).name||'?';
 function repeatText(t){const r=t.repeat;return r.type==='daily'?'Every day':r.type==='once'?`On ${r.date}`:'Every '+r.days.slice().sort().map(d=>DAYN[d]).join(', ')}
 function renderTasks(){
@@ -235,20 +261,29 @@ function renderTasks(){
   document.querySelectorAll('[data-x]').forEach(b=>b.onclick=async()=>{if(!confirm('Delete this task?'))return;try{await api('/api/tasks/delete',{id:b.dataset.x});toast('Deleted');refresh()}catch(e){toast(e.message)}});
 }
 
-const TZS=(Intl.supportedValuesOf?Intl.supportedValuesOf('timeZone'):['UTC','America/Chicago','America/New_York','America/Los_Angeles','Asia/Kolkata','Europe/London']);
+const TZ_COMMON=[['Asia/Kolkata','India'],['America/New_York','US Eastern (New York)'],['America/Chicago','US Central (Chicago)'],['America/Denver','US Mountain (Denver)'],['America/Phoenix','Arizona (Phoenix)'],['America/Los_Angeles','US Pacific (Los Angeles)'],['America/Toronto','Canada Eastern (Toronto)'],['Europe/London','UK (London)'],['Asia/Dubai','UAE (Dubai)'],['Asia/Singapore','Singapore'],['Australia/Sydney','Australia (Sydney)']];
+// Some browsers list India under its old name, Asia/Calcutta.
+const TZS=[...new Set((Intl.supportedValuesOf?Intl.supportedValuesOf('timeZone'):[]).map(z=>z==='Asia/Calcutta'?'Asia/Kolkata':z).concat('UTC'))].sort();
+function tzOptions(cur){
+  if(cur==='Asia/Calcutta')cur='Asia/Kolkata';
+  const common=TZ_COMMON.map(c=>c[0]), rest=TZS.filter(z=>!common.includes(z));
+  if(cur&&!common.includes(cur)&&!rest.includes(cur))rest.unshift(cur);
+  const opt=(z,l)=>`<option value="${esc(z)}" ${z===cur?'selected':''}>${esc(l)}</option>`;
+  return `<optgroup label="Common">${TZ_COMMON.map(([z,l])=>opt(z,l)).join('')}</optgroup><optgroup label="All time zones">${rest.map(z=>opt(z,z.replace(/_/g,' '))).join('')}</optgroup>`;
+}
 function personForm(p,i){
   return `<div class="person" data-i="${i}"><div class="grid">
    <label class="f">Name<input name="name" value="${esc(p.name)}" required></label>
    <label class="f">Email (for reminders)<input name="email" type="email" value="${esc(p.email)}" placeholder="optional"></label>
    <label class="f">Who<select name="relation">${[['me','Me'],['parent','Parent'],['family','Other family']].map(([v,l])=>`<option value="${v}" ${p.relation===v?'selected':''}>${l}</option>`).join('')}</select></label>
-   <label class="f">Time zone<input name="tz" list="tzl" value="${esc(p.tz)}" required></label>
+   <label class="f">Time zone<select name="tz" required>${tzOptions(p.tz)}</select></label>
    <label class="f">Morning plan email<select name="summaryHour"><option value="-1">Off</option>${Array.from({length:24},(_,h)=>`<option value="${h}" ${p.summaryHour===h?'selected':''}>${(h%12||12)}:00 ${h<12?'AM':'PM'}</option>`).join('')}</select></label>
   </div>${p.id&&!S.demo?`<p class="hint" style="margin:8px 0 0">${!p.email?'📭 No email, so no reminders':p.unsubscribed?'🔕 Turned emails off':p.confirmed?'✅ Confirmed, gets emails':'⏳ Invitation sent, waiting for them to confirm'}</p>`:''}<div class="row" style="margin-top:10px">${p.id&&(S.demo||(p.confirmed&&!p.unsubscribed))?`<button class="btn small ghost" data-test="${p.id}">Send test email</button><button class="btn small ghost" data-morn="${p.id}">Send today's plan</button>`:''}<button class="btn small ghost" data-rm="${i}">Remove</button></div></div>`;
 }
 function renderPeople(){
   const list=S.people.length?S.people:[{name:'',email:'',relation:'me',tz:Intl.DateTimeFormat().resolvedOptions().timeZone,summaryHour:7},{name:'Mom',email:'',relation:'parent',tz:'Asia/Kolkata',summaryHour:7}];
   $('#main').innerHTML=`<div class="card"><h2 style="font-size:20px">People</h2><p class="hint">Add yourself and your parents. Each person gets reminder emails in their own time zone.</p>
-   <form id="pf">${list.map(personForm).join('')}<datalist id="tzl">${TZS.map(z=>`<option value="${z}">`).join('')}</datalist>
+   <form id="pf">${list.map(personForm).join('')}
    <div class="row"><button type="button" class="btn ghost" id="addp">+ Add person</button><button class="btn">Save people</button></div></form>
    <p class="hint" style="margin-top:14px">${S.demo?'':'Email is optional. When you save, each new person with an email gets one email asking them to confirm. Nothing else is sent to them until they say yes. '}Tip: the first email may land in Spam or Promotions. Ask your parents to mark it “Not spam” so reminders reach the inbox.</p></div>
    ${S.demo?'':`<div class="card"><h2 style="font-size:20px">Your account</h2><p class="hint">Family name: <b>${esc(S.account.family)}</b> · AI requests left today: ${S.account.aiLeft}</p>

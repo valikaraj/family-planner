@@ -1,5 +1,7 @@
 // Time-zone aware scheduling. Pure functions, no I/O, so they can be tested with plain Node.
 
+import type { FamilyList } from "./lists.ts";
+
 export type Relation = "me" | "parent" | "family";
 
 export interface Person {
@@ -39,6 +41,7 @@ export interface Data {
   people: Person[];
   tasks: Task[];
   done: Record<string, true>;   // `${taskId}|${YYYY-MM-DD}`
+  lists?: FamilyList[];         // shared lists; missing until the family first changes one
 }
 
 export interface Occurrence {

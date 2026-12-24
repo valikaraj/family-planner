@@ -10,6 +10,7 @@ A small web app for adult children who look after parents in another city or cou
 - **Every person sees their own day** in their own time zone, with the other person's time next to each item ("8:30 PM · 8:00 AM for Mom").
 - **Email reminders** go to whoever needs them, at the right moment or ahead of time (10 min, 1 hour, 1 day).
 - **A morning plan email** for each person, with a short note written by Claude.
+- **Shared lists** for groceries and to-dos that need no time or reminder. Everyone in the family adds to and checks off the same lists.
 - A check list for each day, so you can see what's done.
 - **Anyone can sign up:** pick a family name and a family password. Everyone in the family logs in with those two, no email needed. Emails are only for reminders. Each family gets its own private planner and can invite parents and siblings.
 
@@ -20,6 +21,7 @@ A small web app for adult children who look after parents in another city or cou
 | Cloudflare Worker (`src/index.ts`) | Serves the page and a small JSON API, and runs every minute (cron) to send what's due |
 | Cloudflare D1 (SQLite, `migrations/`) | Accounts, one private planner per family, sessions, a "sent" log so nothing goes out twice, and daily usage counters |
 | `src/schedule.ts` | Time-zone math (DST safe) for occurrences, reminders and agendas, with unit tests |
+| `src/lists.ts` | Shared lists: add, check, clear and delete, with unit tests |
 | `src/ai.ts` | Claude (`claude-opus-5-5`, low effort, structured JSON output) to parse tasks and write the morning note |
 | `src/email.ts` | Brevo transactional email API (free tier, 300 emails/day) |
 | `public/index.html` | The planner page: plain HTML/CSS/JS, mobile friendly, light and dark mode |
