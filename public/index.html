@@ -30,9 +30,6 @@ header.top h1 span{font-size:30px}
 .btn:disabled{opacity:.55;cursor:wait}
 .btn:focus-visible,button:focus-visible{outline:3px solid var(--ink);outline-offset:2px}
 .hint{font-size:14px;color:var(--mute)}
-.chips{display:flex;gap:8px;flex-wrap:wrap;margin:0 0 12px}
-.chip{border:2px solid var(--line);background:var(--card);border-radius:99px;padding:6px 14px;cursor:pointer;font-weight:700}
-.chip[aria-pressed=true]{background:var(--acc);border-color:var(--acc);color:#fff}
 .tabs{display:flex;gap:6px;margin:4px 0 14px;flex-wrap:wrap}
 .tab{border:0;background:none;padding:8px 14px;border-radius:12px;cursor:pointer;font-weight:800;color:var(--mute)}
 .tab[aria-selected=true]{background:var(--card);color:var(--ink);box-shadow:0 2px 10px #0000000f}
@@ -82,7 +79,7 @@ const $=s=>document.querySelector(s);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const ICON={medicine:'💊',doctor:'🩺',call:'📞',bills:'🧾',errand:'🛒',health:'🚶',other:'📝'};
 const DAYN=['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
-let S=null, view='today', who=localStorage.getItem('pp-who')||'', preview=null;
+let S=null, view='today', who=localStorage.getItem('pp-me')||localStorage.getItem('pp-push')||'', preview=null;
 
 /* ---------- install as an app ---------- */
 let installEvt=null;
@@ -123,15 +120,24 @@ async function pushStop(){const sub=await(await navigator.serviceWorker.ready).p
 async function pushSync(){                                // after a new login or a changed address, tell the server again
   if(DEMO||!PUSH_OK||!S.features.pushKey||Notification.permission!=='granted') return;
   const sub=await(await navigator.serviceWorker.ready).pushManager.getSubscription();
-  if(sub&&S.people.some(p=>p.id===pushWho())){await pushSave(sub,pushWho());render()}
+  if(sub&&S.people.some(p=>p.id===who)){await pushSave(sub,who);render()}
 }
 if('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('message',e=>{if(e.data==='refresh'&&S&&!document.querySelector('dialog[open]')&&!preview)refresh().catch(()=>{})});
+function deviceCard(){
+  const L=S.people.filter(p=>p.id); if(L.length<2) return '';
+  return `<div class="card"><h2 style="font-size:20px">👤 This device belongs to</h2><p class="hint">“Today & week” shows this person's day, in their local time.</p><select id="devwho" aria-label="This device belongs to" style="border:2px solid var(--line);border-radius:12px;padding:9px 10px;background:var(--bg);min-height:44px;max-width:100%">${L.map(p=>`<option value="${p.id}" ${p.id===who?'selected':''}>${esc(p.name)}</option>`).join('')}</select></div>`;
+}
+function wireDevice(){
+  const s=$('#devwho'); if(!s) return;
+  s.onchange=async()=>{who=s.value;localStorage.setItem('pp-me',who);
+    try{if(pushOn){const sub=await(await navigator.serviceWorker.ready).pushManager.getSubscription();if(sub)await pushSave(sub,who)}toast('Saved ✓');render()}catch(e){toast(e.message)}};
+}
 function pushCard(){
   if(S.demo||!S.features.pushKey||!S.people.some(p=>p.id)) return '';
   const inner=IOS&&!INSTALLED?`<p class="hint">On iPhone, first add the planner to your Home Screen. Then open it from the tulip icon and turn notifications on here.</p><button class="btn" data-getapp>Show me how</button>`
    :!PUSH_OK?'<p class="hint">This browser cannot show notifications. Try Chrome, Edge or Safari.</p>'
    :pushOn?`<p class="hint">On, for <b>${esc((S.people.find(p=>p.id===pushWho())||{}).name)}</b>.</p><div class="row"><button class="btn small ghost" id="poff">Turn off</button></div>`
-   :`<p class="hint">Reminders pop up on this device, with a Done button on most phones.</p><div class="row"><label class="hint" for="pwho">This device belongs to</label><select id="pwho" style="border:2px solid var(--line);border-radius:12px;padding:9px 10px;background:var(--bg);min-height:44px">${S.people.filter(p=>p.id).map(p=>`<option value="${p.id}" ${p.id===(pushWho()||who)?'selected':''}>${esc(p.name)}</option>`).join('')}</select><button class="btn" id="pon">Turn on notifications</button></div>`;
+   :`<p class="hint">Reminders pop up on this device, with a Done button on most phones.</p><button class="btn" id="pon">Turn on notifications</button>`;
   return `<div class="card" id="pcard"><h2 style="font-size:20px">🔔 Notifications on this device</h2>${inner}</div>`;
 }
 const nice=t=>{const[h,m]=t.split(':').map(Number);return `${h%12||12}:${String(m).padStart(2,'0')} ${h<12?'AM':'PM'}`};
@@ -143,7 +149,7 @@ function learnCard(){
 function wireLearn(){document.querySelectorAll('[data-fg]').forEach(b=>b.onclick=async()=>{if(b.dataset.fg==='all'&&!confirm('Forget everything the planner learned?'))return;try{S.learned=(await api('/api/learn',{op:{forget:b.dataset.fg}})).learned;const y=scrollY;renderPeople();scrollTo(0,y)}catch(e){toast(e.message)}})}
 function wirePush(){
   const run=(b,f)=>b&&(b.onclick=async()=>{b.disabled=true;try{await f()}catch(e){toast(e.message)}b.disabled=false});
-  run($('#pon'),async()=>{await pushStart($('#pwho').value);toast('Notifications are on ✓');render()});
+  run($('#pon'),async()=>{await pushStart(who);toast('Notifications are on ✓');render()});
   run($('#poff'),async()=>{await pushStop();render()});
 }
 if('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(()=>{});
@@ -285,14 +291,12 @@ function renderToday(){
   const a=S.agenda.find(x=>x.person===who); const P=S.people;
   if(!a){$('#main').innerHTML='';return}
   const now=Date.now();
-  $('#main').innerHTML=`<div class="chips">${P.map(p=>`<button class="chip" aria-pressed="${p.id===who}" data-p="${p.id}">${esc(p.name)}'s day</button>`).join('')}</div>
-  <div class="card">${a.days.map((d,i)=>`<div class="day"><h3>${i===0?'Today · ':i===1?'Tomorrow · ':''}${esc(d.label)}</h3>
+  $('#main').innerHTML=`<div class="card">${a.days.map((d,i)=>`<div class="day"><h3>${i===0?'Today · ':i===1?'Tomorrow · ':''}${esc(d.label)}</h3>
    ${d.items.length?d.items.map(it=>`<div class="item ${it.done?'done':''} ${new Date(it.at)<now?'past':''}">
      <input type="checkbox" ${it.done?'checked':''} data-t="${it.taskId}" data-y="${it.ymd}" aria-label="Mark ${esc(it.title)} done">
      <div class="t">${esc(it.time)}</div>
      <div><div class="ti">${ICON[it.category]||''} ${esc(it.title)}</div>
      <div class="sub">${it.otherTimes.map(o=>`${esc(o.time)} ${o.zone?'':'for '}${esc(o.name)}`).join(' · ')}${it.notes?(it.otherTimes.length?' · ':'')+esc(it.notes):''}</div></div></div>`).join(''):`<div class="empty">Nothing planned.</div>`}</div>`).join('')}</div>`;
-  document.querySelectorAll('.chip').forEach(c=>c.onclick=()=>{who=c.dataset.p;localStorage.setItem('pp-who',who);render()});
   document.querySelectorAll('.item input').forEach(c=>c.onchange=async()=>{try{await api('/api/done',{taskId:c.dataset.t,ymd:c.dataset.y,done:c.checked});c.closest('.item').classList.toggle('done',c.checked);toast(c.checked?'Nice, marked done ✓':'Unmarked')}catch(e){toast(e.message);c.checked=!c.checked}});
 }
 
@@ -350,7 +354,7 @@ function personForm(p,i){
 }
 function renderPeople(){
   const list=S.people.length?S.people:[{name:'',email:'',relation:'me',tz:Intl.DateTimeFormat().resolvedOptions().timeZone,summaryHour:7},{name:'Mom',email:'',relation:'parent',tz:'Asia/Kolkata',summaryHour:7}];
-  $('#main').innerHTML=`${pushCard()}<div class="card"><h2 style="font-size:20px">People</h2><p class="hint">Add yourself and your parents. Each person gets reminders in their own time zone.</p>
+  $('#main').innerHTML=`${deviceCard()}${pushCard()}<div class="card"><h2 style="font-size:20px">People</h2><p class="hint">Add yourself and your parents. Each person gets reminders in their own time zone.</p>
    <form id="pf">${list.map(personForm).join('')}
    <div class="row"><button type="button" class="btn ghost" id="addp">+ Add person</button><button class="btn">Save people</button></div></form>
    <p class="hint" style="margin-top:14px">${S.demo?'':'Email is optional. When you save, each new person with an email gets one email asking them to confirm. Nothing else is sent to them until they say yes. '}Tip: the first email may land in Spam or Promotions. Ask your parents to mark it “Not spam” so reminders reach the inbox.</p></div>
@@ -358,7 +362,7 @@ function renderPeople(){
    <details style="margin-top:10px"><summary class="hint">Change family password</summary><form id="cpf" class="grid" style="margin-top:8px"><label class="f">Current password<input id="cp0" type="password" autocomplete="current-password" required></label><label class="f">New password<input id="cp1" type="password" autocomplete="new-password" minlength="8" required></label><div class="row" style="align-items:end"><button class="btn">Change password</button></div></form></details>${PRIVACY}
    <details style="margin-top:10px"><summary class="hint">Delete my account</summary><p class="hint">This deletes your planner, everyone in it and all tasks. It can't be undone. Type your family name to confirm.</p>
    <form id="delf" class="row"><input id="delc" style="flex:1;border:2px solid var(--line);border-radius:12px;padding:9px 10px;background:var(--bg);min-height:44px"><button class="btn">Delete everything</button></form></details></div>`}`;
-  wirePush(); wireLearn();
+  wireDevice(); wirePush(); wireLearn();
   const collect=()=>[...document.querySelectorAll('.person')].map((el,i)=>{const g=n=>el.querySelector(`[name=${n}]`).value.trim();return{id:(S.people[i]||{}).id,name:g('name'),email:g('email'),relation:g('relation'),tz:g('tz'),summaryHour:+g('summaryHour')}});
   $('#addp').onclick=()=>{S.people=collect();S.people.push({name:'',email:'',relation:'parent',tz:'Asia/Kolkata',summaryHour:7});renderPeople()};
   document.querySelectorAll('[data-rm]').forEach(b=>b.onclick=()=>{const l=collect();l.splice(+b.dataset.rm,1);S.people=l;renderPeople()});
