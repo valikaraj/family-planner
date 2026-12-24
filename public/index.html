@@ -20,9 +20,6 @@ button,input,select,textarea{font:inherit;color:inherit}
 header.top{display:flex;align-items:center;gap:14px;flex-wrap:wrap;padding:10px 0 14px}
 header.top h1{font-size:28px;flex:1;display:flex;align-items:center;gap:10px}
 header.top h1 span{font-size:30px}
-.clocks{display:flex;gap:8px;flex-wrap:wrap}
-.clock{background:var(--card);border-radius:14px;padding:6px 12px;box-shadow:0 2px 10px #0000000d;font-size:13px;color:var(--mute)}
-.clock b{display:block;color:var(--ink);font:600 17px 'Fredoka'}
 .card{background:var(--card);border-radius:22px;padding:18px;box-shadow:0 4px 22px #0000000f;margin-bottom:16px}
 .ai textarea{width:100%;min-height:74px;border:2px solid var(--line);border-radius:16px;padding:12px 14px;background:var(--bg);resize:vertical}
 .ai textarea:focus,input:focus,select:focus{outline:none;border-color:var(--acc)}
@@ -133,7 +130,7 @@ function pushCard(){
   if(S.demo||!S.features.pushKey||!S.people.some(p=>p.id)) return '';
   const inner=IOS&&!INSTALLED?`<p class="hint">On iPhone, first add the planner to your Home Screen. Then open it from the tulip icon and turn notifications on here.</p><button class="btn" data-getapp>Show me how</button>`
    :!PUSH_OK?'<p class="hint">This browser cannot show notifications. Try Chrome, Edge or Safari.</p>'
-   :pushOn?`<p class="hint">On, for <b>${esc((S.people.find(p=>p.id===pushWho())||{}).name)}</b>.</p><div class="row"><button class="btn small" id="ptest">Send a test</button><button class="btn small ghost" id="poff">Turn off</button></div>`
+   :pushOn?`<p class="hint">On, for <b>${esc((S.people.find(p=>p.id===pushWho())||{}).name)}</b>.</p><div class="row"><button class="btn small ghost" id="poff">Turn off</button></div>`
    :`<p class="hint">Reminders pop up on this device, with a Done button on most phones.</p><div class="row"><label class="hint" for="pwho">This device belongs to</label><select id="pwho" style="border:2px solid var(--line);border-radius:12px;padding:9px 10px;background:var(--bg);min-height:44px">${S.people.filter(p=>p.id).map(p=>`<option value="${p.id}" ${p.id===(pushWho()||who)?'selected':''}>${esc(p.name)}</option>`).join('')}</select><button class="btn" id="pon">Turn on notifications</button></div>`;
   return `<div class="card" id="pcard"><h2 style="font-size:20px">🔔 Notifications on this device</h2>${inner}</div>`;
 }
@@ -148,7 +145,6 @@ function wirePush(){
   const run=(b,f)=>b&&(b.onclick=async()=>{b.disabled=true;try{await f()}catch(e){toast(e.message)}b.disabled=false});
   run($('#pon'),async()=>{await pushStart($('#pwho').value);toast('Notifications are on ✓');render()});
   run($('#poff'),async()=>{await pushStop();render()});
-  run($('#ptest'),async()=>{await api('/api/push/test',{personId:pushWho()});toast('Sent. It should pop up in a few seconds.')});
 }
 if('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(()=>{});
 
@@ -195,7 +191,6 @@ async function demoApi(path,body){
   if(path==='/api/done'){const k=body.taskId+'|'+body.ymd;if(body.done)DD.done[k]=true;else delete DD.done[k];demoSave();return{ok:true}}
   if(path==='/api/learn'){const r=await fetch('/api/demo/learn',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({people:DD.people,lists:DD.lists,learned:DD.learned,op:body.op})});const j=await r.json();if(!r.ok)throw new Error(j.error||'Demo error');DD.learned=j.learned;demoSave();return j}
   if(path==='/api/lists'){const r=await fetch('/api/demo/lists',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({lists:DD.lists,op:body.op})});const j=await r.json();if(!r.ok)throw new Error(j.error||'Demo error');DD.lists=j.lists;demoSave();return j}
-  if(path==='/api/test-email') throw new Error('Emails are turned off in the demo.');
   if(path==='/api/parse'){const r=await fetch('/api/demo/parse',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({text:body.text,people:DD.people,lists:DD.lists,learned:DD.learned})});const j=await r.json();if(!r.ok)throw new Error(j.error||'Demo error');return j}
   throw new Error('Not available in the demo.');
 }
@@ -258,10 +253,9 @@ async function personLinkPage(action){
 
 function render(){
   const P=S.people, me=P.find(p=>p.id===who);
-  const clocks=S.agenda.map(a=>{const p=P.find(x=>x.id===a.person);return `<div class="clock">${esc(p.name)}<b>${esc(a.localTime)}</b></div>`}).join('')+[...new Set(S.tasks.map(t=>t.tz).filter(z=>z&&!P.some(p=>p.tz===z)))].slice(0,3).map(z=>`<div class="clock">${esc(zoneName(z))}<b>${new Date().toLocaleTimeString('en-US',{timeZone:z,hour:'numeric',minute:'2-digit'})}</b></div>`).join('');
   const warn=S.demo?[]:[!S.features.email&&'Email is not connected yet, so reminders will not be sent.'].filter(Boolean);
   $('#app').innerHTML=`
-  <header class="top"><h1><span>🌷</span>Family Planner</h1><div class="clocks">${clocks}</div>${APPBTN}${S.demo?'':'<button class="btn small ghost" id="logout">Log out</button>'}</header>
+  <header class="top"><h1><span>🌷</span>Family Planner</h1>${APPBTN}${S.demo?'':'<button class="btn small ghost" id="logout">Log out</button>'}</header>
   ${S.demo?`<div class="banner demo"><b>Demo with a sample family.</b> Your changes stay in this browser only. No emails or notifications are sent. <button class="btn small ghost" id="reset">Reset demo</button> <a href="https://github.com/valikaraj/family-planner">View the code</a></div>`:''}
   ${view!=='people'&&!S.demo&&S.features.pushKey&&!pushOn&&(PUSH_OK||IOS)&&!localStorage.getItem('pp-nopush')?`<div class="banner row"><span style="flex:1">🔔 Get reminders as notifications on this device.</span><button class="btn small" id="pgo">Set up</button><button class="btn small ghost" id="pno">Not now</button></div>`:''}
   ${P.length===1&&view!=='people'&&!S.demo?`<div class="banner row"><span style="flex:1">🌍 Family in another country? Add them, and everyone sees their own local time.</span><button class="btn small" id="addfam">Add family</button></div>`:''}
@@ -352,7 +346,7 @@ function personForm(p,i){
    <label class="f">Who<select name="relation">${[['me','Me'],['parent','Parent'],['family','Other family']].map(([v,l])=>`<option value="${v}" ${p.relation===v?'selected':''}>${l}</option>`).join('')}</select></label>
    <label class="f">Time zone<select name="tz" required>${tzOptions(p.tz)}</select></label>
    <label class="f">Morning plan email<select name="summaryHour"><option value="-1">Off</option>${Array.from({length:24},(_,h)=>`<option value="${h}" ${p.summaryHour===h?'selected':''}>${(h%12||12)}:00 ${h<12?'AM':'PM'}</option>`).join('')}</select></label>
-  </div>${p.id&&!S.demo?`<p class="hint" style="margin:8px 0 0">${!p.email?'📭 No email. Reminders only on devices with notifications on':p.unsubscribed?'🔕 Turned emails off':p.confirmed?'✅ Confirmed, gets emails':'⏳ Invitation sent, waiting for them to confirm'}</p>`:''}<div class="row" style="margin-top:10px">${p.id&&(S.demo||(p.confirmed&&!p.unsubscribed))?`<button class="btn small ghost" data-test="${p.id}">Send test email</button><button class="btn small ghost" data-morn="${p.id}">Send today's plan</button>`:''}<button class="btn small ghost" data-rm="${i}">Remove</button></div></div>`;
+  </div>${p.id&&!S.demo?`<p class="hint" style="margin:8px 0 0">${!p.email?'📭 No email. Reminders only on devices with notifications on':p.unsubscribed?'🔕 Turned emails off':p.confirmed?'✅ Confirmed, gets emails':'⏳ Invitation sent, waiting for them to confirm'}</p>`:''}<div class="row" style="margin-top:10px"><button class="btn small ghost" data-rm="${i}">Remove</button></div></div>`;
 }
 function renderPeople(){
   const list=S.people.length?S.people:[{name:'',email:'',relation:'me',tz:Intl.DateTimeFormat().resolvedOptions().timeZone,summaryHour:7},{name:'Mom',email:'',relation:'parent',tz:'Asia/Kolkata',summaryHour:7}];
@@ -371,7 +365,6 @@ function renderPeople(){
   $('#pf').onsubmit=async e=>{e.preventDefault();try{const r=await api('/api/people',{people:collect(),base:S.base},'PUT');toast(r.failed&&r.failed.length?'Saved, but: '+r.failed.join('; '):r.invited&&r.invited.length?'Saved ✓ Invitation sent to '+r.invited.join(', '):'Saved ✓');await refresh();view='today';render()}catch(er){toast(er.message)}};
   if($('#cpf')) $('#cpf').onsubmit=async e=>{e.preventDefault();try{await api('/api/family/password',{current:$('#cp0').value,password:$('#cp1').value});$('#cpf').reset();toast('Password changed ✓ Other devices were logged out. Tell your family the new one.')}catch(er){toast(er.message)}};
   if($('#delf')) $('#delf').onsubmit=async e=>{e.preventDefault();if(!confirm('Delete your planner and all its data?'))return;try{await api('/api/account/delete',{confirm:$('#delc').value.trim().toLowerCase()});S=null;login('Your account and all its data were deleted.')}catch(er){toast(er.message)}};
-  document.querySelectorAll('[data-test],[data-morn]').forEach(b=>b.onclick=async()=>{b.disabled=true;try{await api('/api/test-email',{personId:b.dataset.test||b.dataset.morn,kind:b.dataset.morn?'morning':'test'});toast('Email sent ✓ (check Spam too)')}catch(e){toast(e.message)}b.disabled=false});
 }
 
 function taskFields(t){

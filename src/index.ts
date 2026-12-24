@@ -170,7 +170,7 @@ function agendaView(d: Data, now: Date, days = 7) {
   return d.people.map(p => {
     const todayLocal = zoned(now, p.tz).ymd;
     return {
-      person: p.id, today: todayLocal, localTime: fmtTime(now, p.tz),
+      person: p.id, today: todayLocal,
       days: Array.from({ length: days }, (_, i) => {
         const ymd = addDays(todayLocal, i);
         return {
@@ -544,21 +544,6 @@ export default {
       case "POST /api/push/off":
         await env.DB.prepare("DELETE FROM push_subs WHERE family_id = ? AND endpoint = ?").bind(s.familyId, String(body?.endpoint || "")).run();
         return json({ ok: true });
-      case "POST /api/push/test": {
-        const p = d.people.find(x => x.id === body?.personId); if (!p) return json({ error: "Unknown person." }, 400);
-        if (!(await take(env, s.familyId, "pushtest", 30))) return json({ error: "Enough tests for today." }, 429);
-        const r = await pushTo(env, s.familyId, p.id, { title: "🔔 It works!", body: `Reminders for ${p.name} will look like this.`, tag: "test" });
-        return r.sent ? json({ ok: true }) : json({ error: r.failed ? "The notification service had a problem. Try again." : "No device is set up for this person." }, 502);
-      }
-      case "POST /api/test-email": {
-        const p = d.people.find(x => x.id === body?.personId); if (!p) return json({ error: "Unknown person." }, 400);
-        if (!canEmail(p)) return json({ error: p.unsubscribed ? `${p.name} turned emails off.` : `${p.name} hasn't confirmed yet. They need to tap the link in the invitation email.` }, 400);
-        try {
-          if (body?.kind === "morning") await sendMorning(env, origin, s.familyId, d, p, zoned(now, p.tz).ymd);
-          else await sendLimited(env, s.familyId, () => sendMail(env, p, "✅ Family Planner test", layout(`Hi ${p.name}!`, `<p>This is a test. Reminders from your family planner will look like this.</p>`, origin, linkFor(origin, "unsubscribe", s.familyId, p)), "Test from Family Planner\n\nStop these emails: " + linkFor(origin, "unsubscribe", s.familyId, p)));
-          return json({ ok: true });
-        } catch (e: any) { return json({ error: e?.message || "Email failed." }, 502); }
-      }
       case "POST /api/family/password": {
         const f = await env.DB.prepare("SELECT password_hash FROM families WHERE id = ?").bind(s.familyId).first<{ password_hash: string | null }>();
         if (!(await checkPassword(String(body?.current || ""), f?.password_hash ?? null))) return json({ error: "The current password is wrong." }, 400);
