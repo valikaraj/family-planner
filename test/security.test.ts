@@ -1,0 +1,14 @@
+import assert from "node:assert/strict";
+import { httpsRedirect, scriptHashes, secure } from "../src/security.ts";
+assert.equal(httpsRedirect(new URL("http://x.workers.dev/demo?a=1")), "https://x.workers.dev/demo?a=1");
+assert.equal(httpsRedirect(new URL("https://x.workers.dev/")), null);
+assert.equal(httpsRedirect(new URL("http://localhost:8787/")), null);
+console.log("ok - unencrypted addresses go to https, local testing is left alone");
+assert.deepEqual(await scriptHashes("<script>a\r\nb</script>"), await scriptHashes("<script>a\nb</script>"));
+const r = await secure(new Response("<script>1</script>", { headers: { "content-type": "text/html" } }));
+assert.match(r.headers.get("content-security-policy")!, /script-src 'sha256-[^']+';.*frame-ancestors 'none'/);
+assert.equal(await r.text(), "<script>1</script>");
+const j = await secure(new Response("{}", { status: 401, headers: { "set-cookie": "a=b", "content-type": "application/json" } }));
+assert.equal(j.status, 401); assert.equal(j.headers.get("set-cookie"), "a=b"); assert.equal(j.headers.get("x-frame-options"), "DENY");
+assert.equal((await secure(new Response(null, { status: 304 }))).status, 304);
+console.log("ok - protections are added without changing the response\n\n2 tests passed");

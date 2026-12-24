@@ -5,6 +5,7 @@ import {
   addDays, agendaFor, dueReminders, emptyData, fmtDay, fmtTime, validTz, zoned,
 } from "./schedule.ts";
 import { applyListOp, cleanLists, starterLists } from "./lists.ts";
+import { httpsRedirect, secure } from "./security.ts";
 import { mergePeople } from "./people.ts";
 import { parseTasks, morningNote } from "./ai.ts";
 import { layout, row, sendMail, esc } from "./email.ts";
@@ -264,6 +265,12 @@ const PAGE_ROUTES = new Set(["/demo", "/demo/", "/signin", "/confirm", "/unsubsc
 
 export default {
   async fetch(req: Request, env: Env): Promise<Response> {
+    const https = httpsRedirect(new URL(req.url));
+    if (https) return new Response(null, { status: 308, headers: { location: https } });
+    return secure(await this.handle(req, env));
+  },
+
+  async handle(req: Request, env: Env): Promise<Response> {
     const url = new URL(req.url);
     if (PAGE_ROUTES.has(url.pathname)) return env.ASSETS.fetch(new Request(new URL("/", url), req));
     if (!url.pathname.startsWith("/api/")) return env.ASSETS.fetch(req);
@@ -471,7 +478,12 @@ export default {
         const f = await env.DB.prepare("SELECT password_hash FROM families WHERE id = ?").bind(s.familyId).first<{ password_hash: string | null }>();
         if (!(await checkPassword(String(body?.current || ""), f?.password_hash ?? null))) return json({ error: "The current password is wrong." }, 400);
         const bad = pwProblem(String(body?.password || "")); if (bad) return json({ error: bad }, 400);
-        await env.DB.prepare("UPDATE families SET password_hash = ? WHERE id = ?").bind(await hashPassword(String(body.password)), s.familyId).run();
+        const here = /(?:^|;\s*)pps=([a-f0-9]{48})/.exec(req.headers.get("cookie") || "")![1];
+        await env.DB.batch([
+          env.DB.prepare("UPDATE families SET password_hash = ? WHERE id = ?").bind(await hashPassword(String(body.password)), s.familyId),
+          env.DB.prepare("DELETE FROM sessions WHERE family_id = ? AND id_hash <> ?").bind(s.familyId, await sha(here)),   // log out every other device
+          env.DB.prepare("DELETE FROM login_tokens WHERE email = ?").bind(s.familyId),                                     // cancel unused reset links
+        ]);
         return json({ ok: true });
       }
       case "POST /api/account/delete": {
@@ -491,4 +503,4 @@ export default {
   async scheduled(_ev: ScheduledController, env: Env, ctx: ExecutionContext) {
     ctx.waitUntil(runSchedule(env, new Date()).then(s => { if (s.length) console.log("sent", s.length); }));
   },
-} satisfies ExportedHandler<Env>;
+};

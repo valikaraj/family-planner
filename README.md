@@ -29,11 +29,12 @@ A small web app for adult children who look after parents in another city or cou
 
 ### Accounts, privacy and abuse protection
 
-- **Family name + family password login:** passwords are stored as salted PBKDF2-SHA256 hashes, 10 wrong tries locks that family name for the day, and family names are unique. "Forgot password?" emails a one-time link (30 minutes) only to people in that planner who confirmed their email; a reset logs out every device. Only SHA-256 hashes of link tokens and session cookies are stored; the session cookie is HttpOnly, Secure and SameSite.
+- **Family name + family password login:** passwords are stored as salted PBKDF2-SHA256 hashes, 10 wrong tries locks that family name for the day, and family names are unique. "Forgot password?" emails a one-time link (30 minutes) only to people in that planner who confirmed their email; a reset logs out every device, and changing the password logs out every other device. Only SHA-256 hashes of link tokens and session cookies are stored; the session cookie is HttpOnly, Secure and SameSite.
 - **Every family is isolated:** each request loads only the signed-in family's planner, and every ID is validated on the server.
 - **Consent before email:** people you add get a single invitation and nothing else until they tap "Yes, send me reminders". Every email has a one-click "Stop these emails" link.
 - **Limits keep it on free tiers:** login emails per address and per network, AI requests and emails per family per day, a global daily email cap under Brevo's 300/day, and a maximum number of families (see `[vars]` in `wrangler.toml`).
 - **Nobody's changes get lost:** a save only goes through if the planner hasn't changed since it was read; otherwise it is redone on the newest copy. Edits to people are merged field by field (`src/people.ts`).
+- **Browser protections** (`src/security.ts`): HTTPS only, a content security policy that allows only the page's own script, and no embedding in other sites.
 - **Delete my account** removes the family's planner, people, tasks and sessions.
 
 ## Run it
