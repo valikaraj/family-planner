@@ -1,3 +1,4 @@
+import { addDays as plus, agendaFor as day, agendaForAll as week, zoned as zon } from "../src/schedule.ts";
 import { occurrencesBetween as occ, whenFor as wf, zoneName as zn } from "../src/schedule.ts";
 import assert from "node:assert/strict";
 import { localToUtc, zoned, dueReminders, agendaFor, occurrencesBetween, addDays, type Data } from "../src/schedule.ts";
@@ -66,4 +67,17 @@ console.log(`\n${n} tests passed`);
   assert.equal(wf(o, me, [me]).replace(/\u202f/g, " "), "8:30 PM your time (8:00 AM India time)");
   assert.equal(zn("America/New_York"), "New York");
   console.log("ok - a task can use its own time zone");
+}
+
+{ // the fast whole-week agenda gives exactly what agendaFor gives, also when clocks change
+  const zones = ["America/Chicago", "Asia/Kolkata", "Pacific/Auckland", "Pacific/Honolulu"];
+  const people = zones.map((tz, i) => ({ id: "p" + i, name: "P" + i, email: "", tz, relation: "family" as const, summaryHour: 7 }));
+  const tasks = Array.from({ length: 16 }, (_, i) => ({ id: "t" + i, title: "T", notes: "", forPerson: "p" + (i % 4), time: `${String((i * 5) % 24).padStart(2, "0")}:${i % 2 ? "30" : "00"}`, repeat: i % 3 ? { type: "daily" as const } : { type: "weekly" as const, days: [0, 6] },
+    remindBefore: 0, notify: ["p" + ((i + 1) % 4)], category: "other" as const, active: true, ...(i % 5 ? {} : { tz: "Europe/London" }) }));
+  const d = { people, tasks, done: {} }; let n = 0;
+  for (const when of ["2026-12-24T20:00:00Z", "2027-03-11T05:59:00Z", "2027-03-26T12:00:00Z", "2027-10-30T23:59:00Z"]) {
+    const now = new Date(when), all = week(d, now, 7);
+    for (const p of people) for (let i = 0; i < 7; i++) { const ymd = plus(zon(now, p.tz).ymd, i); assert.deepEqual(all.get(p.id)!.get(ymd) ?? [], day(d, p, ymd)); n++; }
+  }
+  console.log(`ok - fast agenda matches the simple one (${n} days checked)`);
 }

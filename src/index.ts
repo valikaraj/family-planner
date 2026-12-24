@@ -2,7 +2,7 @@
 // signs people in with one-time email links, and every minute emails the reminders and morning plans that are due.
 import {
   type Data, type Person, type Task, type Occurrence, type Repeat,
-  addDays, agendaFor, alertPeople, dueReminders, missedTasks, whenFor, zoneName, emptyData, fmtDay, fmtTime, validTz, zoned,
+  addDays, agendaFor, agendaForAll, alertPeople, dueReminders, missedTasks, whenFor, zoneName, emptyData, fmtDay, fmtTime, validTz, zoned,
 } from "./schedule.ts";
 import { applyListOp, cleanLists, starterLists } from "./lists.ts";
 import { httpsRedirect, secure } from "./security.ts";
@@ -167,6 +167,7 @@ const publicPerson = ({ token, invitedDay, ...p }: Person) => p;
 
 /* ---------- agenda for the UI ---------- */
 function agendaView(d: Data, now: Date, days = 7) {
+  const all = agendaForAll(d, now, days);
   return d.people.map(p => {
     const todayLocal = zoned(now, p.tz).ymd;
     return {
@@ -175,7 +176,7 @@ function agendaView(d: Data, now: Date, days = 7) {
         const ymd = addDays(todayLocal, i);
         return {
           ymd, label: fmtDay(ymd),
-          items: agendaFor(d, p, ymd).map(o => ({
+          items: (all.get(p.id)!.get(ymd) ?? []).map(o => ({
             taskId: o.task.id, ymd: o.ymd, title: o.task.title, category: o.task.category, notes: o.task.notes,
             time: fmtTime(o.at, p.tz), at: o.at.toISOString(),
             otherTimes: [

@@ -57,10 +57,18 @@ export interface Occurrence {
 
 const pad = (n: number) => String(n).padStart(2, "0");
 
+// Building a formatter is slow (the server only gets about 10 ms per request), so each one is made once and kept.
+const kept = new Map<string, Intl.DateTimeFormat>();
+function formatter(kind: string, tz: string, options: Intl.DateTimeFormatOptions): Intl.DateTimeFormat {
+  const key = `${kind}|${tz}`; let f = kept.get(key);
+  if (!f) { if (kept.size > 200) kept.clear(); kept.set(key, f = new Intl.DateTimeFormat("en-US", { timeZone: tz, ...options })); }
+  return f;
+}
+
 /** Calendar parts of an instant as seen in a time zone. */
 export function zoned(at: Date, tz: string) {
-  const f = new Intl.DateTimeFormat("en-US", {
-    timeZone: tz, hourCycle: "h23",
+  const f = formatter("parts", tz, {
+    hourCycle: "h23",
     year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", weekday: "short",
   });
   const p: Record<string, string> = {};
@@ -164,13 +172,29 @@ export function agendaFor(data: Data, person: Person, ymd: string): Occurrence[]
     .filter(o => o.task.forPerson === person.id || o.task.notify.includes(person.id));
 }
 
+/** Several days for everyone at once: person id -> date (in their time zone) -> tasks. Same result as agendaFor for each day, but worked out once. */
+export function agendaForAll(data: Data, now: Date, days: number): Map<string, Map<string, Occurrence[]>> {
+  const DAY = 86400000, all = occurrencesBetween(data, new Date(now.getTime() - 2 * DAY), new Date(now.getTime() + (days + 1) * DAY));
+  const dates = new Map<string, string[]>();                // time zone -> the date of each task there
+  return new Map(data.people.map(p => {
+    let ymds = dates.get(p.tz);
+    if (!ymds) dates.set(p.tz, ymds = all.map(o => zoned(o.at, p.tz).ymd));
+    const mine = new Map<string, Occurrence[]>();
+    all.forEach((o, i) => {
+      if (o.task.forPerson !== p.id && !o.task.notify.includes(p.id)) return;
+      const list = mine.get(ymds![i]); if (list) list.push(o); else mine.set(ymds![i], [o]);
+    });
+    return [p.id, mine];
+  }));
+}
+
 export function fmtTime(at: Date, tz: string): string {
-  return new Intl.DateTimeFormat("en-US", { timeZone: tz, hour: "numeric", minute: "2-digit" }).format(at);
+  return formatter("time", tz, { hour: "numeric", minute: "2-digit" }).format(at);
 }
 
 export function fmtDay(ymd: string): string {
   const [y, m, d] = ymd.split("-").map(Number);
-  return new Intl.DateTimeFormat("en-US", { timeZone: "UTC", weekday: "long", month: "long", day: "numeric" }).format(new Date(Date.UTC(y, m - 1, d)));
+  return formatter("day", "UTC", { weekday: "long", month: "long", day: "numeric" }).format(new Date(Date.UTC(y, m - 1, d)));
 }
 
 export function validTz(tz: string): boolean {
