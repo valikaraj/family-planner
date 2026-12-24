@@ -8,7 +8,7 @@
     "dev": "wrangler dev --test-scheduled",
     "deploy": "wrangler deploy",
     "typecheck": "tsc --noEmit",
-    "test": "node --experimental-strip-types test/schedule.test.ts && node --experimental-strip-types test/lists.test.ts && node --experimental-strip-types test/people.test.ts && node --experimental-strip-types test/security.test.ts && node --experimental-strip-types test/parse.test.ts && node --experimental-strip-types test/push.test.ts"
+    "test": "node --experimental-strip-types test/schedule.test.ts && node --experimental-strip-types test/lists.test.ts && node --experimental-strip-types test/people.test.ts && node --experimental-strip-types test/security.test.ts && node --experimental-strip-types test/parse.test.ts && node --experimental-strip-types test/push.test.ts && node --experimental-strip-types test/learn.test.ts"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "latest",

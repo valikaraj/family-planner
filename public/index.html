@@ -137,6 +137,13 @@ function pushCard(){
    :`<p class="hint">Reminders pop up on this device, with a Done button on most phones.</p><div class="row"><label class="hint" for="pwho">This device belongs to</label><select id="pwho" style="border:2px solid var(--line);border-radius:12px;padding:9px 10px;background:var(--bg);min-height:44px">${S.people.filter(p=>p.id).map(p=>`<option value="${p.id}" ${p.id===(pushWho()||who)?'selected':''}>${esc(p.name)}</option>`).join('')}</select><button class="btn" id="pon">Turn on notifications</button></div>`;
   return `<div class="card" id="pcard"><h2 style="font-size:20px">🔔 Notifications on this device</h2>${inner}</div>`;
 }
+const nice=t=>{const[h,m]=t.split(':').map(Number);return `${h%12||12}:${String(m).padStart(2,'0')} ${h<12?'AM':'PM'}`};
+function learnCard(){
+  const L=(S.learned||[]).map(l=>({id:l.id,t:l.kind==='name'?`“${esc(l.key)}” means <b>${esc(pname(l.personId))}</b>`:l.kind==='time'?`“${esc(l.key)}” is at <b>${nice(l.time)}</b>${l.tz?' '+esc(zoneName(l.tz))+' time':''}`:`“${esc(l.key)}” goes on <b>${esc((S.lists.find(x=>x.id===l.listId)||{name:'a deleted list'}).name)}</b>`}));
+  return `<div class="card" id="lcard"><h2 style="font-size:20px">🧠 What the planner learned</h2><p class="hint">It remembers your corrections, only for your family. To teach a nickname, type “Ammamma means Lakshmi” in the planning box.</p>
+   ${L.length?L.map(l=>`<div class="item"><div style="flex:1;overflow-wrap:anywhere">${l.t}</div><button class="x" data-fg="${l.id}" aria-label="Forget this">✕</button></div>`).join('')+'<button class="btn small ghost" data-fg="all" style="margin-top:8px">Forget everything</button>':'<div class="empty">Nothing yet.</div>'}</div>`;
+}
+function wireLearn(){document.querySelectorAll('[data-fg]').forEach(b=>b.onclick=async()=>{if(b.dataset.fg==='all'&&!confirm('Forget everything the planner learned?'))return;try{S.learned=(await api('/api/learn',{op:{forget:b.dataset.fg}})).learned;const y=scrollY;renderPeople();scrollTo(0,y)}catch(e){toast(e.message)}})}
 function wirePush(){
   const run=(b,f)=>b&&(b.onclick=async()=>{b.disabled=true;try{await f()}catch(e){toast(e.message)}b.disabled=false});
   run($('#pon'),async()=>{await pushStart($('#pwho').value);toast('Notifications are on ✓');render()});
@@ -175,26 +182,27 @@ const demoLists=()=>[
   {id:'groceries',name:'Groceries',kind:'grocery',items:[{id:'g1',text:'Milk',done:false},{id:'g2',text:'Tomatoes',done:false},{id:'g3',text:'Rice, 5 kg',done:false},{id:'g4',text:'Coriander',done:true}]},
   {id:'todo',name:'To do',kind:'todo',items:[{id:'t1',text:'Renew passport',done:false},{id:'t2',text:'Book flight tickets for Amma',done:false}]}];
 let DD=null;
-const demoLoad=()=>{try{DD=JSON.parse(localStorage.getItem('pp-demo'))}catch(e){} if(!DD||!DD.people)DD=demoSeed();if(!DD.lists)DD.lists=demoLists()};
+const demoLoad=()=>{try{DD=JSON.parse(localStorage.getItem('pp-demo'))}catch(e){} if(!DD||!DD.people)DD=demoSeed();if(!DD.lists)DD.lists=demoLists();if(!DD.learned)DD.learned=[]};
 const demoSave=()=>localStorage.setItem('pp-demo',JSON.stringify(DD));
 const nid=()=>Math.random().toString(36).slice(2,10);
 async function demoApi(path,body){
   if(!DD) demoLoad();
-  const recompute=async()=>{const r=await fetch('/api/demo/agenda',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(DD)});const j=await r.json();if(!r.ok)throw new Error(j.error||'Demo error');DD={people:j.people,tasks:j.tasks,done:j.done,lists:DD.lists};demoSave();return{...j,lists:DD.lists}};
+  const recompute=async()=>{const r=await fetch('/api/demo/agenda',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(DD)});const j=await r.json();if(!r.ok)throw new Error(j.error||'Demo error');DD={people:j.people,tasks:j.tasks,done:j.done,lists:DD.lists,learned:DD.learned};demoSave();return{...j,lists:DD.lists,learned:DD.learned}};
   if(path==='/api/state') return recompute();
   if(path==='/api/people'){const old=JSON.stringify(DD);DD.people=body.people.map(p=>({...p,id:p.id||nid()}));const ids=new Set(DD.people.map(p=>p.id));DD.tasks=DD.tasks.filter(t=>ids.has(t.forPerson)).map(t=>({...t,notify:t.notify.filter(i=>ids.has(i))}));try{await recompute()}catch(e){DD=JSON.parse(old);throw e}return{ok:true}}
   if(path==='/api/tasks'){const old=JSON.stringify(DD);for(const t of (body.tasks||[body.task])){const x={...t,id:t.id||nid()};const i=DD.tasks.findIndex(y=>y.id===x.id);if(i>=0)DD.tasks[i]=x;else DD.tasks.push(x)}try{await recompute()}catch(e){DD=JSON.parse(old);throw e}return{ok:true}}
   if(path==='/api/tasks/delete'){DD.tasks=DD.tasks.filter(t=>t.id!==body.id);demoSave();return{ok:true}}
   if(path==='/api/done'){const k=body.taskId+'|'+body.ymd;if(body.done)DD.done[k]=true;else delete DD.done[k];demoSave();return{ok:true}}
+  if(path==='/api/learn'){const r=await fetch('/api/demo/learn',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({people:DD.people,lists:DD.lists,learned:DD.learned,op:body.op})});const j=await r.json();if(!r.ok)throw new Error(j.error||'Demo error');DD.learned=j.learned;demoSave();return j}
   if(path==='/api/lists'){const r=await fetch('/api/demo/lists',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({lists:DD.lists,op:body.op})});const j=await r.json();if(!r.ok)throw new Error(j.error||'Demo error');DD.lists=j.lists;demoSave();return j}
   if(path==='/api/test-email') throw new Error('Emails are turned off in the demo.');
-  if(path==='/api/parse'){const r=await fetch('/api/demo/parse',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({text:body.text,people:DD.people,lists:DD.lists})});const j=await r.json();if(!r.ok)throw new Error(j.error||'Demo error');return j}
+  if(path==='/api/parse'){const r=await fetch('/api/demo/parse',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({text:body.text,people:DD.people,lists:DD.lists,learned:DD.learned})});const j=await r.json();if(!r.ok)throw new Error(j.error||'Demo error');return j}
   throw new Error('Not available in the demo.');
 }
 
 async function refresh(){S=await api('/api/state');S.base=structuredClone(S.people); if(!S.people.find(p=>p.id===who)) who=(S.people.find(p=>p.relation==='me')||S.people[0]||{}).id||''; render()}
 
-const PRIVACY=`<details class="hint" style="margin-top:14px;text-align:left"><summary>Privacy</summary><p>Your planner (names, emails, time zones, tasks and lists) is stored on Cloudflare and is only visible to you after you log in. What you type in the planning box is read by the planner itself and is not sent to any AI company. If you turn on notifications, they travel encrypted through your browser's notification service (Google, Apple, Mozilla or Microsoft). Emails are sent through Brevo. People you add get nothing until they confirm by email, and every email has a link to stop them. You can delete your account and all its data at any time from the People tab.</p></details>`;
+const PRIVACY=`<details class="hint" style="margin-top:14px;text-align:left"><summary>Privacy</summary><p>Your planner (names, emails, time zones, tasks, lists and what the planner learned from your corrections) is stored on Cloudflare and is only visible to you after you log in. What you type in the planning box is read by the planner itself and is not sent to any AI company. If you turn on notifications, they travel encrypted through your browser's notification service (Google, Apple, Mozilla or Microsoft). Emails are sent through Brevo. People you add get nothing until they confirm by email, and every email has a link to stop them. You can delete your account and all its data at any time from the People tab.</p></details>`;
 function login(msg){
   history.replaceState(null,'','/');
   $('#app').innerHTML=`<div class="login card"><h1>🌷 Family Planner</h1><p class="hint">${msg?esc(msg):'Plan reminders for your family across time zones.'}</p>
@@ -352,11 +360,11 @@ function renderPeople(){
    <form id="pf">${list.map(personForm).join('')}
    <div class="row"><button type="button" class="btn ghost" id="addp">+ Add person</button><button class="btn">Save people</button></div></form>
    <p class="hint" style="margin-top:14px">${S.demo?'':'Email is optional. When you save, each new person with an email gets one email asking them to confirm. Nothing else is sent to them until they say yes. '}Tip: the first email may land in Spam or Promotions. Ask your parents to mark it “Not spam” so reminders reach the inbox.</p></div>
-   ${S.demo?'':`<div class="card"><h2 style="font-size:20px">Your account</h2><p class="hint">Family name: <b>${esc(S.account.family)}</b></p>
+   ${learnCard()}${S.demo?'':`<div class="card"><h2 style="font-size:20px">Your account</h2><p class="hint">Family name: <b>${esc(S.account.family)}</b></p>
    <details style="margin-top:10px"><summary class="hint">Change family password</summary><form id="cpf" class="grid" style="margin-top:8px"><label class="f">Current password<input id="cp0" type="password" autocomplete="current-password" required></label><label class="f">New password<input id="cp1" type="password" autocomplete="new-password" minlength="8" required></label><div class="row" style="align-items:end"><button class="btn">Change password</button></div></form></details>${PRIVACY}
    <details style="margin-top:10px"><summary class="hint">Delete my account</summary><p class="hint">This deletes your planner, everyone in it and all tasks. It can't be undone. Type your family name to confirm.</p>
    <form id="delf" class="row"><input id="delc" style="flex:1;border:2px solid var(--line);border-radius:12px;padding:9px 10px;background:var(--bg);min-height:44px"><button class="btn">Delete everything</button></form></details></div>`}`;
-  wirePush();
+  wirePush(); wireLearn();
   const collect=()=>[...document.querySelectorAll('.person')].map((el,i)=>{const g=n=>el.querySelector(`[name=${n}]`).value.trim();return{id:(S.people[i]||{}).id,name:g('name'),email:g('email'),relation:g('relation'),tz:g('tz'),summaryHour:+g('summaryHour')}});
   $('#addp').onclick=()=>{S.people=collect();S.people.push({name:'',email:'',relation:'parent',tz:'Asia/Kolkata',summaryHour:7});renderPeople()};
   document.querySelectorAll('[data-rm]').forEach(b=>b.onclick=()=>{const l=collect();l.splice(+b.dataset.rm,1);S.people=l;renderPeople()});
@@ -405,24 +413,35 @@ function editTask(t){
 async function aiPlan(){
   const q=$('#aiq').value.trim(); if(!q) return toast('Type what to plan first');
   const b=$('#aib'); b.disabled=true; b.textContent='Planning…';
-  try{const r=await api('/api/parse',{text:q});preview=r; if(!r.tasks.length&&!r.lists.length&&!r.question) toast('I could not find a task in that.'); renderPreview()}
+  try{const r=await api('/api/parse',{text:q});preview=r; if(!r.tasks.length&&!r.lists.length&&!r.learn.length&&!r.question) toast('I could not find a task in that.'); renderPreview()}
   catch(e){toast(e.message)} b.disabled=false; b.textContent='Plan it';
 }
 function renderPreview(){
   const pv=$('#pv'); if(!pv||!preview) return;
+  const same=(a,b)=>a.listId?a.listId===b.listId:!b.listId&&a.name===b.name;
+  const moveTo=S.lists.map(l=>({listId:l.id,name:l.name,kind:l.kind})); for(const l of preview.lists) if(!moveTo.some(m=>same(m,l))) moveTo.push({listId:'',name:l.name,kind:l.kind});
   pv.innerHTML=(preview.note?`<div class="banner">💡 ${esc(preview.note)}</div>`:'')+(preview.question?`<div class="banner">🤔 ${esc(preview.question)}</div>`:'')+
    preview.tasks.map((t,i)=>{const tt={...t,repeat:{type:t.repeatType,date:t.date,days:t.days},active:true};
-    return `<div class="pt" data-i="${i}"><details><summary><b>${ICON[t.category]||''} ${esc(t.title)}</b> <span class="hint">· ${timeOf(t)} · ${repeatText(tt)} · reminds ${t.notify.map(pname).join(', ')}</span></summary><div style="margin-top:10px">${taskFields(tt)}</div></details></div>`}).join('')+
-   preview.lists.map((l,i)=>`<div class="pt pl"><b>${l.kind==='grocery'?'🛒':'✅'} ${esc(l.name)}${l.listId?'':' <span class="hint">(new list)</span>'}</b><div class="days" style="gap:6px 14px">${l.items.map((t,j)=>`<label style="gap:6px"><input type="checkbox" checked data-pl="${i}" data-pj="${j}">${esc(t)}</label>`).join('')}</div></div>`).join('')+
-   (preview.tasks.length||preview.lists.length?`<div class="row" style="margin-top:8px"><button class="btn" id="pvok">Add ${[preview.tasks.length&&`${preview.tasks.length} task${preview.tasks.length>1?'s':''}`,preview.lists.length&&(n=>`${n} list item${n>1?'s':''}`)(preview.lists.reduce((n,l)=>n+l.items.length,0))].filter(Boolean).join(' and ')}</button><button class="btn ghost" id="pvno">Discard</button>${preview.tasks.length?'<span class="hint">Tap a task to change it.</span>':''}</div>`:'');
-  pv.querySelectorAll('.pt:not(.pl)').forEach(el=>syncRepeat(el)); pv.querySelectorAll('[name=rtype]').forEach(s=>s.onchange=()=>syncRepeat(s.closest('.pt')));
+    return `<div class="pt" data-i="${i}">${t.confirm?`<label class="days" style="gap:8px;font-weight:800"><input type="checkbox" data-sure> Yes, ${nice(t.time)} is the right time</label>`:''}<details><summary><b>${ICON[t.category]||''} ${esc(t.title)}</b> <span class="hint">· ${timeOf(t)} · ${repeatText(tt)} · reminds ${t.notify.map(pname).join(', ')}</span></summary><div style="margin-top:10px">${taskFields(tt)}</div></details></div>`}).join('')+
+   preview.lists.map((l,i)=>`<div class="pt pl"><b>${l.kind==='grocery'?'🛒':'✅'} ${esc(l.name)}${l.listId?'':' <span class="hint">(new list)</span>'}</b>${l.items.map((t,j)=>`<div class="row" style="gap:8px;flex-wrap:nowrap"><label class="days" style="gap:8px;flex:1;min-width:0;flex-wrap:nowrap;overflow-wrap:anywhere"><input type="checkbox" checked data-pl="${i}" data-pj="${j}">${esc(t)}</label><select data-mv="${i}-${j}" aria-label="List for ${esc(t)}" style="border:2px solid var(--line);border-radius:10px;padding:4px 6px;background:var(--bg);font-size:14px;max-width:45%">${moveTo.map((m,k)=>`<option value="${k}" ${same(m,l)?'selected':''}>${esc(m.name)}</option>`).join('')}</select></div>`).join('')}</div>`).join('')+
+   preview.learn.map(x=>`<div class="pt pl">🧠 Remember: “${esc(x.key)}” means <b>${esc(pname(x.personId))}</b></div>`).join('')+
+   (preview.tasks.length||preview.lists.length||preview.learn.length?`<div class="row" style="margin-top:8px"><button class="btn" id="pvok">${preview.tasks.length||preview.lists.length?'Add':'Remember'} ${[preview.tasks.length&&`${preview.tasks.length} task${preview.tasks.length>1?'s':''}`,preview.lists.length&&(n=>`${n} list item${n>1?'s':''}`)(preview.lists.reduce((n,l)=>n+l.items.length,0))].filter(Boolean).join(' and ')}</button><button class="btn ghost" id="pvno">Discard</button>${preview.tasks.length?'<span class="hint">Tap a task to change it.</span>':''}</div>`:'');
+  pv.querySelectorAll('.pt:not(.pl)').forEach(el=>{syncRepeat(el);const c=el.querySelector('[data-sure]'),t=el.querySelector('[name=time]');if(c)t.onchange=()=>{c.checked=true}}); pv.querySelectorAll('[name=rtype]').forEach(s=>s.onchange=()=>syncRepeat(s.closest('.pt')));
   if($('#pvno')) $('#pvno').onclick=()=>{preview=null;pv.innerHTML=''};
   if($('#pvok')) $('#pvok').onclick=async()=>{const ok=$('#pvok');ok.disabled=true;try{
-   const T=[...pv.querySelectorAll('.pt:not(.pl)')].map(el=>readTask(el,{})), L=preview.lists.map((l,i)=>({...l,items:l.items.filter((_,j)=>pv.querySelector(`[data-pl="${i}"][data-pj="${j}"]`).checked)})).filter(l=>l.items.length);
+   const cards=[...pv.querySelectorAll('.pt:not(.pl)')], unsure=cards.filter(el=>el.querySelector('[data-sure]')&&!el.querySelector('[data-sure]').checked);
+   if(unsure.length){unsure[0].querySelector('[data-sure]').focus();throw new Error('Tick the medicine time if it is right, or tap the task to change it.')}
+   const T=cards.map(el=>readTask(el,{})), add=preview.learn.map(x=>({...x}));
+   T.forEach((t,i)=>{const p=preview.tasks[i];if(p&&t.time!==p.time&&t.title===p.title&&T.filter(x=>x.title===t.title).length===1)add.push({kind:'time',key:t.title,time:t.time,tz:t.tz})});
+   const L=[], moved=[];
+   preview.lists.forEach((l,i)=>l.items.forEach((item,j)=>{if(!pv.querySelector(`[data-pl="${i}"][data-pj="${j}"]`).checked)return;const m=moveTo[+pv.querySelector(`[data-mv="${i}-${j}"]`).value];if(!same(m,l))moved.push({item,name:m.name,listId:m.listId});let g=L.find(x=>same(x,m));if(!g)L.push(g={...m,items:[]});g.items.push(item)}));
+   const some=T.length||L.length;
    if(T.length){await api('/api/tasks',{tasks:T});preview.tasks=[]}
-   while(L.length){await api('/api/lists',{op:{type:'addItems',...L[0]}});L.shift();preview.lists=L.slice()}
-   if(!T.length) view='lists'; else if(view==='lists') view='today';
-   const left=preview.unclear||'';preview=null;$('#aiq').value='';toast('Added ✓');await refresh();if(left&&$('#aiq'))$('#aiq').value=left}catch(e){toast(e.message);if(preview)renderPreview()}};
+   while(L.length){S.lists=(await api('/api/lists',{op:{type:'addItems',...L[0]}})).lists;L.shift();preview.lists=L.slice()}
+   for(const m of moved){const id=m.listId||(S.lists.find(l=>l.name===m.name)||{}).id;if(id)add.push({kind:'list',key:m.item,listId:id})}
+   if(add.length) await api('/api/learn',{op:{add}});
+   if(some&&!T.length) view='lists'; else if(T.length&&view==='lists') view='today';
+   const left=preview.unclear||'';preview=null;$('#aiq').value='';toast(add.length?'Saved ✓ I will remember that':'Added ✓');await refresh();if(left&&$('#aiq'))$('#aiq').value=left}catch(e){toast(e.message);if(preview)renderPreview()}};
 }
 
 if(DEMO) document.title='Family Planner demo';

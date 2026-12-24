@@ -1,5 +1,7 @@
 // Our own sentence reader: turns "Mom's BP tablet every day 8am her time" into planner tasks.
 // Plain rules, no outside AI, so it is free, instant and private. When it is not sure it asks instead of guessing.
+import { learnKey, type Learned } from "./learn.ts";
+import { fixSpelling } from "./spell.ts";
 import { starterLists, type FamilyList, type ListKind } from "./lists.ts";
 import { addDays, localToUtc, zoned, type Category, type Person } from "./schedule.ts";
 
@@ -7,10 +9,11 @@ export interface ParsedTask {
   title: string; notes: string; forPerson: string; time: string; tz: string;
   repeatType: "once" | "daily" | "weekly"; date: string; days: number[];
   remindBefore: number; alertAfter: number; notify: string[]; category: Category;
+  confirm: boolean;      // the time comes from memory and it is a medicine: a person must say yes
 }
 /** Things to put on a shared list. An empty listId means the list has to be made first. */
 export interface ParsedList { listId: string; name: string; kind: ListKind; items: string[]; }
-export interface Parsed { tasks: ParsedTask[]; lists: ParsedList[]; question: string; note: string; unclear: string; }
+export interface Parsed { tasks: ParsedTask[]; lists: ParsedList[]; learn: { kind: "name"; key: string; personId: string }[]; question: string; note: string; unclear: string; }
 
 export const REMIND_CHOICES = [0, 5, 10, 15, 30, 60, 120, 1440];
 const L = "(?<![\\p{L}\\p{N}])", R = "(?![\\p{L}\\p{N}])";                 // word edges that also work outside English
@@ -52,10 +55,11 @@ function category(s: string): Category {
 }
 
 /** People named in the text, in the order they appear. `ask` is a family word that matches nobody. */
-function mentioned(s: string, people: Person[]): { ids: string[]; ask: string; words: Map<string, string> } {
+function mentioned(s: string, people: Person[], learned: Learned[]): { ids: string[]; ask: string; words: Map<string, string> } {
   const found: { at: number; id: string; w: string }[] = []; let ask = "";
   const add = (re: string, id: string) => { const m = word(re).exec(s); if (m && !found.some(f => f.id === id)) found.push({ at: m.index, id, w: m[0] }); };
   for (const p of people) if (p.relation !== "me" || !/^(me|i|my)$/i.test(p.name)) add(escRe(p.name), p.id);
+  for (const l of learned) if (l.kind === "name" && people.some(p => p.id === l.personId)) add(escRe(l.key), l.personId);
   const parents = people.filter(p => p.relation === "parent");
   for (const group of [MOTHER, FATHER]) {
     const m = word(group).exec(s); if (!m || found.some(f => f.at <= m.index && m.index < f.at + f.w.length)) continue;
@@ -130,19 +134,38 @@ function to24(h: number, mi: number, ap: string | undefined, part: string | unde
   return null;                                            // morning or evening? ask
 }
 
-export function parseText(text: string, people: Person[], now: Date, lists: FamilyList[] = starterLists()): Parsed {
+export function parseText(text: string, people: Person[], now: Date, lists: FamilyList[] = starterLists(), learned: Learned[] = []): Parsed {
+  const nick = learned.filter(l => l.kind === "name");
+  const spelled = fixSpelling(text, [...people.map(p => p.name), ...nick.map(l => l.key), ...lists.map(l => l.name), "mom", "amma", "father", "mother", "daddy"]);
+  const learn: Parsed["learn"] = [];
   const me = people.find(p => p.relation === "me") ?? people[0];
   const forLists: ParsedList[] = [];
   const putOn = (p: ParsedList) => { const same = forLists.find(x => x.listId === p.listId && x.name === p.name); if (same) same.items.push(...p.items); else forLists.push(p); };
-  const tasks: ParsedTask[] = [], questions: string[] = [], notes: string[] = [], unclear: string[] = [];
+  const tasks: ParsedTask[] = [], questions: string[] = [], notes: string[] = spelled.fixes.map(f => `I read “${f.from}” as ${f.to}.`), unclear: string[] = [];
   const allowed = (n: number) => REMIND_CHOICES.reduce((a, b) => (Math.abs(b - n) < Math.abs(a - n) ? b : a));
 
-  for (const raw of clauses(text)) {
+  for (const raw of clauses(spelled.text)) {
     const ask = (q: string) => { questions.push(q); unclear.push(raw); };
     let s = ` ${raw} `, until = "";
     if (/^\s*(?:please\s+)?(?:don't(?!\s+forget)|do not(?!\s+forget)|cancel|delete|stop|remove)\b/i.test(raw)) { ask(`I can only add tasks here. To change or delete one, open “All tasks” (“${raw}”).`); continue; }
+    const odd2 = spelled.unsure.find(u => word(escRe(u.word)).test(raw));
+    if (odd2) { ask(`Did you mean ${odd2.options.join(" or ")} by “${odd2.word}”?`); continue; }
+    // "Ammamma means Lakshmi"
+    const means = /^["“]?([\p{L}][\p{L} ]{1,30}?)["”]?\s+(means|is|=)\s+["“]?([\p{L}][\p{L} ]*?)["”]?$/iu.exec(raw);
+    if (means && !hasTime(raw)) {
+      const p = people.find(x => learnKey(x.name) === learnKey(means[3])) ?? (means[2] !== "is" ? people.find(x => x.id === mentioned(means[3], people, learned).ids[0]) : undefined);
+      if (p && !people.some(x => learnKey(x.name) === learnKey(means[1])) && !new RegExp(`^(?:${VERBS}|${ANYDAY}|time|today|tomorrow)$`, "i").test(means[1])) { learn.push({ kind: "name", key: learnKey(means[1]), personId: p.id }); continue; }
+      if (/means/i.test(means[2])) { ask(`I don't know “${means[3]}”. Add them under People first.`); continue; }
+    }
     const onList = forList(raw, lists);
-    if (onList?.items.length) { putOn(onList); continue; }
+    if (onList?.items.length) {
+      const chosen = /\b(?:to|on|in|into)\s+[^,]+$|:/i.test(raw) && !/^\s*(?:please\s+)?(?:buy|get|we|i|need|pick|shop|remind)\b/i.test(raw);
+      for (const item of onList.items) {                 // unless the person named the list, use the one they moved it to before
+        const l = chosen ? undefined : learned.find(x => x.kind === "list" && x.key === learnKey(item)), to = l?.kind === "list" ? lists.find(x => x.id === l.listId) : undefined;
+        putOn(to ? { listId: to.id, name: to.name, kind: to.kind, items: [item] } : { ...onList, items: [item] });
+      }
+      continue;
+    }
     // "from 3pm to 4pm": one task at the start time
     s = s.replace(/(?:\bfrom\s+)?\b(\d{1,2}(?:[:.]\d{2})?)\s*(am|pm)?\s*(?:-|–|to|until|till)\s*(\d{1,2}(?:[:.]\d{2})?)\s*(am|pm)\b/i, (all, a, ap, b, bp) => {
       if (!ap && (parseFloat(a) >= 12 || parseFloat(a) > parseFloat(b))) return all;
@@ -157,7 +180,7 @@ export function parseText(text: string, people: Person[], now: Date, lists: Fami
     if (b) { const n = /^half/i.test(b[1]) ? 0.5 : /^\d/.test(b[1]) ? +b[1] : 1; before = n * (/^min/i.test(b[2]) ? 1 : /^day/i.test(b[2]) ? 1440 : 60); }
 
     // whose time
-    const who = mentioned(s.replace(word("[\\p{L}]+'s\\s+time"), " "), people);
+    const who = mentioned(s.replace(word("[\\p{L}]+'s\\s+time"), " "), people, learned);
     let zone: string | undefined, ownTz = "";            // ownTz: a zone nobody in the family is in
     if (cut(word("(?:in\\s+)?(?:my|our)\\s+(?:own\\s+)?time(?:\\s*zone)?"))) zone = me.id;
     else if (cut(word("(?:in\\s+)?(?:her|his|their)\\s+(?:own\\s+)?time(?:\\s*zone)?"))) {
@@ -166,7 +189,7 @@ export function parseText(text: string, people: Person[], now: Date, lists: Fami
       if (!zone) { ask(people.length > 1 ? `Whose time do you mean in “${raw}”? Please use their name.` : `Which country's time in “${raw}”? Write it like “8am India time”, or add your family under People.`); continue; }
     } else {
       const m = /([\p{L}]+)'s\s+time/iu.exec(s);
-      if (m) { const x = mentioned(m[1], people); if (!x.ids.length) { ask(`I don't know who “${m[1]}” is. Add them under People first.`); continue; } zone = x.ids[0]; cut(/(?:in\s+)?[\p{L}]+'s\s+time/iu); }
+      if (m) { const x = mentioned(m[1], people, learned); if (!x.ids.length) { ask(`I don't know who “${m[1]}” is. Add them under People first.`); continue; } zone = x.ids[0]; cut(/(?:in\s+)?[\p{L}]+'s\s+time/iu); }
       else {
         const z = ZONES.map(([w, tz]) => ({ tz, m: word(`(?:in\\s+)?(?:${w})(?:\\s+(?:standard\\s+)?time)`).exec(s) ?? new RegExp(`(?<=\\d\\s*(?:am|pm)?\\s*)${L}(?:${w})${R}`, "iu").exec(s) })).find(x => x.m);
         if (z) {
@@ -260,9 +283,19 @@ export function parseText(text: string, people: Person[], now: Date, lists: Fami
     title = (title + until).slice(0, 120);
     if (who.ask && !who.ids.length && !zone && !ownTz) notes.push(`“${who.ask}” is not in your planner yet, so I used your time. Add them under People, or write “India time”.`);
     if (course) notes.push(`“${title}” will not stop by itself ${course[0].trim().replace(/^for/i, "after")}. Pause it under All tasks when it is finished.`);
+    let confirm = false;
+    if (!times.length) {                                   // no time given: did this family set one for it before?
+      const known2 = learned.find(l => l.kind === "time" && l.key === learnKey(title));
+      if (known2?.kind === "time" && known2.tz === ownTz) {
+        times.push(known2.time); confirm = cat === "medicine" || cat === "doctor";
+        const [h, mi] = known2.time.split(":").map(Number);
+        notes.push(`Last time you chose ${h % 12 || 12}:${pad(mi)} ${h < 12 ? "AM" : "PM"} for “${title}”.${confirm ? " Tick it if that is right." : ""}`);
+      }
+    }
     if (!times.length && !repeatType && before === null && !course && !["medicine", "doctor"].includes(cat)) {   // no day, no time: a to-do
       const l = lists.find(x => x.kind === "todo");
-      putOn({ listId: l?.id ?? "", name: l?.name ?? "To do", kind: "todo", items: [title] });
+      const mem = learned.find(x => x.kind === "list" && x.key === learnKey(title)), to = mem?.kind === "list" ? lists.find(x => x.id === mem.listId) : undefined;
+      putOn({ listId: (to ?? l)?.id ?? "", name: (to ?? l)?.name ?? "To do", kind: (to ?? l)?.kind ?? "todo", items: [title] });
       notes.push(`“${title}” has no day or time, so it goes on a list. Add a time to get a reminder.`); continue;
     }
     if (!times.length) { ask(`What time for “${title}”?`); continue; }
@@ -276,11 +309,11 @@ export function parseText(text: string, people: Person[], now: Date, lists: Fami
       if (!repeatType) on = passed(local.ymd) ? addDays(local.ymd, 1) : local.ymd;
       else if (repeatType === "once" && passed(on)) { ask(`That time has already passed for “${title}”. Which day do you want?`); continue; }
       tasks.push({ title, notes: "", forPerson: forGuess, time, tz: ownTz, repeatType: repeatType || "once", date: repeatType === "once" || !repeatType ? on : "", days: repeatType === "weekly" ? days : [],
-        remindBefore: allowed(before ?? ({ medicine: 0, health: 0, doctor: 60, call: 10, bills: 1440 } as Record<string, number>)[cat] ?? 15), alertAfter: cat === "medicine" ? 30 : 0, notify, category: cat });
+        remindBefore: allowed(before ?? ({ medicine: 0, health: 0, doctor: 60, call: 10, bills: 1440 } as Record<string, number>)[cat] ?? 15), alertAfter: cat === "medicine" ? 30 : 0, notify, category: cat, confirm });
     }
   }
-  if (!tasks.length && !forLists.length && !questions.length) questions.push("I could not find a task in that. Try “Call Mom every Sunday at 7pm”.");
-  return { tasks, lists: forLists, question: questions.join(" "), note: [...new Set(notes)].join(" "), unclear: unclear.join(". ") };
+  if (!tasks.length && !forLists.length && !learn.length && !questions.length) questions.push("I could not find a task in that. Try “Call Mom every Sunday at 7pm”.");
+  return { tasks, lists: forLists, learn, question: questions.join(" "), note: [...new Set(notes)].join(" "), unclear: unclear.join(". ") };
 }
 
 /** The short hello at the top of the morning plan. */

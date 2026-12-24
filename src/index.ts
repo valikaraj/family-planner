@@ -7,6 +7,7 @@ import {
 import { applyListOp, cleanLists, starterLists } from "./lists.ts";
 import { httpsRedirect, secure } from "./security.ts";
 import { mergePeople } from "./people.ts";
+import { applyLearn, cleanLearned } from "./learn.ts";
 import { morningHello, parseText } from "./parse.ts";
 import { okEndpoint, okKeys, sendPush, type PushSub } from "./push.ts";
 import { layout, row, sendMail, esc } from "./email.ts";
@@ -340,9 +341,14 @@ export default {
     if (route === "POST /api/demo/parse") {
       const people = (Array.isArray(body?.people) ? body.people : []).slice(0, 8).map((p: any) => cleanPerson(p)).filter((p: any) => typeof p !== "string") as Person[];
       if (!people.length) return json({ error: "Add a person first." }, 400);
-      return json(parseText(String(body?.text || "").slice(0, 1500), people, new Date(), cleanLists(body?.lists)));
+      return json(parseText(String(body?.text || "").slice(0, 1500), people, new Date(), cleanLists(body?.lists), cleanLearned(body?.learned, { people: people.map(p => p.id), lists: cleanLists(body?.lists).map(l => l.id) })));
     }
 
+    if (route === "POST /api/demo/learn") {
+      const ids = (v: any) => (Array.isArray(v) ? v : []).slice(0, 50).map((x: any) => String(x?.id ?? "")).filter(Boolean), ok = { people: ids(body?.people), lists: ids(body?.lists) };
+      const learned = applyLearn(cleanLearned(body?.learned, ok), body?.op, ok, uid);
+      return typeof learned === "string" ? json({ error: learned }, 400) : json({ learned });
+    }
     if (route === "POST /api/demo/lists") {
       const lists = applyListOp(cleanLists(body?.lists), body?.op, uid);
       return typeof lists === "string" ? json({ error: lists }, 400) : json({ lists });
@@ -454,7 +460,7 @@ export default {
     switch (route) {
       case "GET /api/state":
         return json({
-          people: d.people.map(publicPerson), tasks: d.tasks, agenda: agendaView(d, now), lists: d.lists ?? starterLists(),
+          people: d.people.map(publicPerson), tasks: d.tasks, agenda: agendaView(d, now), lists: d.lists ?? starterLists(), learned: d.learned ?? [],
           account: { family: s.handle },
           features: { email: !!(env.BREVO_API_KEY && env.SENDER_EMAIL), pushKey: env.VAPID_PRIVATE_KEY ? env.VAPID_PUBLIC_KEY ?? "" : "" },
         });
@@ -504,6 +510,14 @@ export default {
         });
         return typeof saved === "string" ? json({ error: saved }, 400) : json({ lists: saved.lists });
       }
+      case "POST /api/learn": {                             // what this family teaches its planner, or wants it to forget
+        const saved = await updateFamily(env, s.familyId, d => {
+          const next = applyLearn(d.learned ?? [], body?.op, { people: d.people.map(p => p.id), lists: (d.lists ?? starterLists()).map(l => l.id) }, uid);
+          if (typeof next === "string") return next;
+          d.learned = next;
+        });
+        return typeof saved === "string" ? json({ error: saved }, 400) : json({ learned: saved.learned });
+      }
       case "POST /api/done": {
         const k = `${body?.taskId}|${body?.ymd}`;
         if (!/^\d{4}-\d{2}-\d{2}$/.test(body?.ymd)) return json({ error: "Unknown task." }, 400);
@@ -514,7 +528,7 @@ export default {
       }
       case "POST /api/parse": {
         const text = String(body?.text || "").trim().slice(0, 1500); if (!text) return json({ error: "Type what to plan." }, 400);
-        return json(parseText(text, d.people, now, d.lists ?? starterLists()));
+        return json(parseText(text, d.people, now, d.lists ?? starterLists(), d.learned ?? []));
       }
       case "POST /api/push": {                              // this device wants notifications for one person
         const { endpoint, p256dh, auth, personId } = body ?? {};

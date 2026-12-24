@@ -9,6 +9,7 @@ A small web app for adult children who look after parents in another city or cou
 - **Type it the way you'd say it:** "Mom's BP tablet every day 8am her time, call Mom Wed and Sun 7pm my time". The planner's own sentence reader (plain rules, no outside AI, nothing leaves the app) turns it into tasks in the right time zones, and you check them before saving. If it isn't sure, it asks. "Add milk and eggs to groceries" goes to a shared list, and anything without a day or time becomes a to-do.
 - **Every person sees their own day** in their own time zone, with the other person's time next to each item ("8:30 PM · 8:00 AM for Mom").
 - **Email reminders** go to whoever needs them, at the right moment or ahead of time (10 min, 1 hour, 1 day).
+- **Fixes spelling and learns:** "tomorow" is read as tomorrow (and it says so), but medicine names and doses are never touched. It remembers your corrections: nicknames, usual times and which list things go on. You can see and delete all of it. A remembered medicine time always needs a tick.
 - **Notifications on phones and computers**, with a Done button, and a **missed-task alert**: if a tablet isn't checked off within, say, 30 minutes, the family is told.
 - **A morning plan email** for each person.
 - **Shared lists** for groceries and to-dos that need no time or reminder. Everyone in the family adds to and checks off the same lists.
@@ -25,6 +26,7 @@ A small web app for adult children who look after parents in another city or cou
 | `src/schedule.ts` | Time-zone math (DST safe) for occurrences, reminders and agendas, with unit tests |
 | `src/lists.ts` | Shared lists: add, check, clear and delete, with unit tests |
 | `src/parse.ts` | The sentence reader: people, times, days, dates and time zones, with tests |
+| `src/spell.ts`, `src/learn.ts` | Spelling help and the family's own memory, with tests |
 | `src/push.ts` | Web Push written from scratch on WebCrypto (RFC 8291 encryption, VAPID), checked against the RFC's example |
 | `src/email.ts` | Brevo transactional email API (free tier, 300 emails/day) |
 | `public/index.html` | The planner page: plain HTML/CSS/JS, mobile friendly, light and dark mode |
