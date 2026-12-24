@@ -127,11 +127,24 @@ function deviceCard(){
   const L=S.people.filter(p=>p.id); if(L.length<2) return '';
   return `<div class="card"><h2 style="font-size:20px">👤 This device belongs to</h2><p class="hint">“Today & week” shows this person's day, in their local time.</p><select id="devwho" aria-label="This device belongs to" style="border:2px solid var(--line);border-radius:12px;padding:9px 10px;background:var(--bg);min-height:44px;max-width:100%">${L.map(p=>`<option value="${p.id}" ${p.id===who?'selected':''}>${esc(p.name)}</option>`).join('')}</select></div>`;
 }
-function wireDevice(){
-  const s=$('#devwho'); if(!s) return;
-  s.onchange=async()=>{who=s.value;localStorage.setItem('pp-me',who);
-    try{if(pushOn){const sub=await(await navigator.serviceWorker.ready).pushManager.getSubscription();if(sub)await pushSave(sub,who)}toast('Saved ✓');render()}catch(e){toast(e.message)}};
+async function setWho(id){                                // whose phone this is: their day, their notifications
+  who=id;localStorage.setItem('pp-me',id);
+  if(!DEMO&&PUSH_OK&&Notification.permission==='granted'){const sub=await(await navigator.serviceWorker.ready).pushManager.getSubscription();if(sub)await pushSave(sub,id)}
 }
+function wireDevice(){const s=$('#devwho');if(s)s.onchange=async()=>{try{await setWho(s.value);toast('Saved ✓');await refresh()}catch(e){toast(e.message)}}}
+let askedWho=false;
+/** Asks once per device. `then` runs inside the tap, which phones need before they allow notifications. */
+function askWho(then){
+  askedWho=true; const d=$('#dlg');
+  d.innerHTML=`<h2 style="font-size:22px;margin-bottom:6px">👤 Whose phone is this?</h2><p class="hint" style="margin:0 0 12px">You'll see this person's day, and their reminders will come here.</p>
+   <div style="display:grid;gap:8px">${S.people.filter(p=>p.id).map(p=>`<button class="btn ghost" data-who="${p.id}">${esc(p.name)}</button>`).join('')}</div><div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn small ghost" id="wlater">Later</button></div>`;
+  $('#wlater').onclick=()=>d.close();
+  d.querySelectorAll('[data-who]').forEach(b=>b.onclick=async()=>{d.close();try{
+    if(then){who=b.dataset.who;localStorage.setItem('pp-me',who);await then()}else{await setWho(b.dataset.who);toast('Saved ✓')}
+    await refresh()}catch(e){toast(e.message)}});
+  d.showModal();
+}
+const needWho=()=>!DEMO&&S.people.filter(p=>p.id).length>1&&!S.people.some(p=>p.id===localStorage.getItem('pp-me'));
 function pushCard(){
   if(S.demo||!S.features.pushKey||!S.people.some(p=>p.id)) return '';
   const inner=IOS&&!INSTALLED?`<p class="hint">On iPhone, first add the planner to your Home Screen. Then open it from the tulip icon and turn notifications on here.</p><button class="btn" data-getapp>Show me how</button>`
@@ -149,8 +162,9 @@ function learnCard(){
 function wireLearn(){document.querySelectorAll('[data-fg]').forEach(b=>b.onclick=async()=>{if(b.dataset.fg==='all'&&!confirm('Forget everything the planner learned?'))return;try{S.learned=(await api('/api/learn',{op:{forget:b.dataset.fg}})).learned;const y=scrollY;renderPeople();scrollTo(0,y)}catch(e){toast(e.message)}})}
 function wirePush(){
   const run=(b,f)=>b&&(b.onclick=async()=>{b.disabled=true;try{await f()}catch(e){toast(e.message)}b.disabled=false});
-  run($('#pon'),async()=>{await pushStart(who);toast('Notifications are on ✓');render()});
-  run($('#poff'),async()=>{await pushStop();render()});
+  const on=async()=>{await pushStart(who);toast('Notifications are on ✓')};
+  run($('#pon'),async()=>{if(needWho())return askWho(on);await on();await refresh()});
+  run($('#poff'),async()=>{await pushStop();await refresh()});
 }
 if('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(()=>{});
 
@@ -201,7 +215,7 @@ async function demoApi(path,body){
   throw new Error('Not available in the demo.');
 }
 
-async function refresh(){S=await api('/api/state');S.base=structuredClone(S.people); if(!S.people.find(p=>p.id===who)) who=(S.people.find(p=>p.relation==='me')||S.people[0]||{}).id||''; render()}
+async function refresh(){S=await api('/api/state');S.base=structuredClone(S.people); if(!S.people.find(p=>p.id===who)) who=(S.people.find(p=>p.relation==='me')||S.people[0]||{}).id||''; render(); if(needWho()&&!askedWho&&!preview&&!$('#dlg').open) askWho()}
 
 const PRIVACY=`<details class="hint" style="margin-top:14px;text-align:left"><summary>Privacy</summary><p>Your planner (names, emails, time zones, tasks, lists and what the planner learned from your corrections) is stored on Cloudflare and is only visible to you after you log in. What you type in the planning box is read by the planner itself and is not sent to any AI company. If you turn on notifications, they travel encrypted through your browser's notification service (Google, Apple, Mozilla or Microsoft). Emails are sent through Brevo. People you add get nothing until they confirm by email, and every email has a link to stop them. You can delete your account and all its data at any time from the People tab.</p></details>`;
 function login(msg){
@@ -350,7 +364,7 @@ function personForm(p,i){
    <label class="f">Who<select name="relation">${[['me','Me'],['parent','Parent'],['family','Other family']].map(([v,l])=>`<option value="${v}" ${p.relation===v?'selected':''}>${l}</option>`).join('')}</select></label>
    <label class="f">Time zone<select name="tz" required>${tzOptions(p.tz)}</select></label>
    <label class="f">Morning plan email<select name="summaryHour"><option value="-1">Off</option>${Array.from({length:24},(_,h)=>`<option value="${h}" ${p.summaryHour===h?'selected':''}>${(h%12||12)}:00 ${h<12?'AM':'PM'}</option>`).join('')}</select></label>
-  </div>${p.id&&!S.demo?`<p class="hint" style="margin:8px 0 0">${!p.email?'📭 No email. Reminders only on devices with notifications on':p.unsubscribed?'🔕 Turned emails off':p.confirmed?'✅ Confirmed, gets emails':'⏳ Invitation sent, waiting for them to confirm'}</p>`:''}<div class="row" style="margin-top:10px"><button class="btn small ghost" data-rm="${i}">Remove</button></div></div>`;
+  </div>${p.id&&!S.demo&&S.features.pushKey?`<p class="hint" style="margin:8px 0 0">${(S.devices||{})[p.id]?`🔔 Notifications on (${S.devices[p.id]} device${S.devices[p.id]>1?'s':''})`:'🔕 No phone notifications yet. Turn them on from their own phone.'}</p>`:''}${p.id&&!S.demo?`<p class="hint" style="margin:8px 0 0">${!p.email?'📭 No email. Reminders only on devices with notifications on':p.unsubscribed?'🔕 Turned emails off':p.confirmed?'✅ Confirmed, gets emails':'⏳ Invitation sent, waiting for them to confirm'}</p>`:''}<div class="row" style="margin-top:10px"><button class="btn small ghost" data-rm="${i}">Remove</button></div></div>`;
 }
 function renderPeople(){
   const list=S.people.length?S.people:[{name:'',email:'',relation:'me',tz:Intl.DateTimeFormat().resolvedOptions().timeZone,summaryHour:7},{name:'Mom',email:'',relation:'parent',tz:'Asia/Kolkata',summaryHour:7}];
