@@ -8,7 +8,7 @@
     "dev": "wrangler dev --test-scheduled",
     "deploy": "wrangler deploy",
     "typecheck": "tsc --noEmit",
-    "test": "node --experimental-strip-types test/schedule.test.ts && node --experimental-strip-types test/lists.test.ts"
+    "test": "node --experimental-strip-types test/schedule.test.ts && node --experimental-strip-types test/lists.test.ts && node --experimental-strip-types test/people.test.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "latest"

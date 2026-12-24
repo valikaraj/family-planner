@@ -4,7 +4,8 @@ import {
   type Data, type Person, type Task, type Occurrence, type Repeat,
   addDays, agendaFor, dueReminders, emptyData, fmtDay, fmtTime, validTz, zoned,
 } from "./schedule.ts";
-import { applyListOp, cleanLists, starterLists, type FamilyList } from "./lists.ts";
+import { applyListOp, cleanLists, starterLists } from "./lists.ts";
+import { mergePeople } from "./people.ts";
 import { parseTasks, morningNote } from "./ai.ts";
 import { layout, row, sendMail, esc } from "./email.ts";
 
@@ -68,26 +69,23 @@ async function loadFamily(env: Env, fid: string): Promise<Data | null> {
   const r = await env.DB.prepare("SELECT data FROM families WHERE id = ?").bind(fid).first<{ data: string }>();
   return r ? { ...emptyData(), ...JSON.parse(r.data) } : null;
 }
-async function saveFamily(env: Env, fid: string, d: Data) {
-  const cutoff = addDays(today(), -45);                 // keep 45 days of check marks
-  for (const k of Object.keys(d.done)) if (k.split("|")[1] < cutoff) delete d.done[k];
-  // Lists are saved by changeLists, so keep whatever is in the database now instead of this request's older copy.
-  const { lists, ...rest } = d;
-  await env.DB.prepare(`UPDATE families SET updated_at = ?1, data = CASE WHEN json_extract(data, '$.lists') IS NULL THEN ?2
-    ELSE json_set(?2, '$.lists', json(json_extract(data, '$.lists'))) END WHERE id = ?3`).bind(Date.now(), JSON.stringify(rest), fid).run();
-}
-/** Changes only the lists. Saves only if nobody else changed them meanwhile, otherwise tries again on the newer copy. */
-async function changeLists(env: Env, fid: string, op: any): Promise<FamilyList[] | string> {
-  for (let i = 0; i < 8; i++) {
-    const r = await env.DB.prepare("SELECT json_extract(data, '$.lists') AS lists FROM families WHERE id = ?").bind(fid).first<{ lists: string | null }>();
+/**
+ * Changes a family's planner. `change` edits the newest copy and may return an error message to stop.
+ * It is saved only if nobody else saved meanwhile; otherwise `change` runs again on their version, so it must not send emails.
+ */
+async function updateFamily(env: Env, fid: string, change: (d: Data) => string | void): Promise<Data | string> {
+  for (let i = 0; i < 12; i++) {
+    if (i) await new Promise(r => setTimeout(r, Math.random() * 40 * i));
+    const r = await env.DB.prepare("SELECT data FROM families WHERE id = ?").bind(fid).first<{ data: string }>();
     if (!r) return "This planner no longer exists.";
-    const next = applyListOp(r.lists === null ? starterLists() : JSON.parse(r.lists), op, uid);
-    if (typeof next === "string") return next;
-    const u = await env.DB.prepare("UPDATE families SET data = json_set(data, '$.lists', json(?1)), updated_at = ?2 WHERE id = ?3 AND json_extract(data, '$.lists') IS ?4")
-      .bind(JSON.stringify(next), Date.now(), fid, r.lists).run();
-    if (u.meta.changes) return next;
+    const d: Data = { ...emptyData(), ...JSON.parse(r.data) };
+    const problem = change(d); if (problem) return problem;
+    const cutoff = addDays(today(), -45);               // keep 45 days of check marks
+    for (const k of Object.keys(d.done)) if (k.split("|")[1] < cutoff) delete d.done[k];
+    const u = await env.DB.prepare("UPDATE families SET data = ?, updated_at = ? WHERE id = ? AND data = ?").bind(JSON.stringify(d), Date.now(), fid, r.data).run();
+    if (u.meta.changes) return d;
   }
-  return "Someone else is changing the lists right now. Please try again.";
+  return "Someone else is saving right now. Please try again.";
 }
 
 /** Adds one to a daily counter and says whether it is still within `limit`. */
@@ -366,10 +364,12 @@ export default {
       const d = fid && (await loadFamily(env, fid));
       const p = d && d.people.find(x => x.id === pid);
       if (!d || !p || !p.token || tok !== p.token) return json({ error: "This link is not valid any more." }, 400);
-      if (body?.action === "confirm") { p.confirmed = true; p.unsubscribed = false; }
-      else if (body?.action === "unsubscribe") p.unsubscribed = true;
-      else return json({ name: p.name, confirmed: !!p.confirmed, unsubscribed: !!p.unsubscribed });
-      await saveFamily(env, fid, d);
+      if (body?.action !== "confirm" && body?.action !== "unsubscribe") return json({ name: p.name, confirmed: !!p.confirmed, unsubscribed: !!p.unsubscribed });
+      const saved = await updateFamily(env, fid, d => {
+        const q = d.people.find(x => x.id === pid && x.token === tok); if (!q) return "This link is not valid any more.";
+        if (body.action === "confirm") { q.confirmed = true; q.unsubscribed = false; } else q.unsubscribed = true;
+      });
+      if (typeof saved === "string") return json({ error: saved }, 400);
       return json({ ok: true, name: p.name });
     }
 
@@ -385,6 +385,10 @@ export default {
     const d = await loadFamily(env, s.familyId);
     if (!d) return json({ error: "login" }, 401);
     const now = new Date();
+    const save = async (change: (d: Data) => string | void) => {
+      const r = await updateFamily(env, s.familyId, change);
+      return typeof r === "string" ? json({ error: r }, 400) : json({ ok: true });
+    };
 
     switch (route) {
       case "GET /api/state":
@@ -397,42 +401,55 @@ export default {
       case "PUT /api/people": {
         const incoming = Array.isArray(body?.people) ? body.people : [];
         if (incoming.length > 10) return json({ error: "Up to 10 people per family." }, 400);
-        const list = incoming.map((p: any) => cleanPerson(p, d.people.find(x => x.id === p?.id)));
-        const bad = list.find((x: any) => typeof x === "string"); if (bad) return json({ error: bad }, 400);
-        const people = list as Person[];
-        if (!people.length) return json({ error: "Keep at least one person." }, 400);
-        d.people = people;
-        const ids = new Set(people.map(p => p.id));
-        d.tasks = d.tasks.filter(t => ids.has(t.forPerson)).map(t => ({ ...t, notify: t.notify.filter(i => ids.has(i)) }));
-        const owner = (people.find(p => p.relation === "me") || people[0]).name;
-        const invited: string[] = [], failed: string[] = [];
-        for (const p of people) {
-          if (!p.email || p.confirmed || p.unsubscribed || p.invitedDay === today()) continue;
-          try { await sendInvite(env, origin, s.familyId, owner, p); p.invitedDay = today(); invited.push(p.name); }
-          catch (e: any) { failed.push(`${p.name}: ${e?.message || "email failed"}`); }
+        let toInvite: Person[] = [];
+        const saved = await updateFamily(env, s.familyId, d => {
+          const list = mergePeople(d.people, incoming, body?.base).map((p: any) => cleanPerson(p, d.people.find(x => x.id === p?.id)));
+          const bad = list.find(x => typeof x === "string"); if (bad) return bad as string;
+          const people = list as Person[];
+          if (!people.length) return "Keep at least one person.";
+          if (people.length > 10) return "Up to 10 people per family.";
+          d.people = people;
+          const ids = new Set(people.map(p => p.id));
+          d.tasks = d.tasks.filter(t => ids.has(t.forPerson)).map(t => ({ ...t, notify: t.notify.filter(i => ids.has(i)) }));
+          toInvite = people.filter(p => p.email && !p.confirmed && !p.unsubscribed && p.invitedDay !== today());
+          for (const p of toInvite) p.invitedDay = today();   // claimed here, so two saves never invite twice
+        });
+        if (typeof saved === "string") return json({ error: saved }, 400);
+        const owner = (saved.people.find(p => p.relation === "me") || saved.people[0]).name;
+        const invited: string[] = [], failed: string[] = [], failedIds = new Set<string>();
+        for (const p of toInvite) {
+          try { await sendInvite(env, origin, s.familyId, owner, p); invited.push(p.name); }
+          catch (e: any) { failed.push(`${p.name}: ${e?.message || "email failed"}`); failedIds.add(p.id); }
         }
-        await saveFamily(env, s.familyId, d);
+        if (failedIds.size) await updateFamily(env, s.familyId, d => { for (const p of d.people) if (failedIds.has(p.id)) p.invitedDay = undefined; });
         return json({ ok: true, invited, failed });
       }
       case "POST /api/tasks": {
         const items = Array.isArray(body?.tasks) ? body.tasks : [body?.task];
-        const clean = items.map((t: any) => cleanTask(t, d.people));
-        const bad = clean.find((x: any) => typeof x === "string"); if (bad) return json({ error: bad }, 400);
-        for (const t of clean as Task[]) { const i = d.tasks.findIndex(x => x.id === t.id); if (i >= 0) d.tasks[i] = t; else d.tasks.push(t); }
-        if (d.tasks.length > 200) return json({ error: "Too many tasks (200 max)." }, 400);
-        await saveFamily(env, s.familyId, d); return json({ ok: true });
+        return save(d => {
+          const clean = items.map((t: any) => cleanTask(t, d.people));
+          const bad = clean.find((x: any) => typeof x === "string"); if (bad) return bad;
+          for (const t of clean as Task[]) { const i = d.tasks.findIndex(x => x.id === t.id); if (i >= 0) d.tasks[i] = t; else d.tasks.push(t); }
+          if (d.tasks.length > 200) return "Too many tasks (200 max).";
+        });
       }
       case "POST /api/tasks/delete":
-        d.tasks = d.tasks.filter(t => t.id !== body?.id); await saveFamily(env, s.familyId, d); return json({ ok: true });
+        return save(d => { d.tasks = d.tasks.filter(t => t.id !== body?.id); });
       case "POST /api/lists": {
-        const lists = await changeLists(env, s.familyId, body?.op);
-        return typeof lists === "string" ? json({ error: lists }, 400) : json({ lists });
+        const saved = await updateFamily(env, s.familyId, d => {
+          const next = applyListOp(d.lists ?? starterLists(), body?.op, uid);
+          if (typeof next === "string") return next;
+          d.lists = next;
+        });
+        return typeof saved === "string" ? json({ error: saved }, 400) : json({ lists: saved.lists });
       }
       case "POST /api/done": {
         const k = `${body?.taskId}|${body?.ymd}`;
-        if (!d.tasks.some(t => t.id === body?.taskId) || !/^\d{4}-\d{2}-\d{2}$/.test(body?.ymd)) return json({ error: "Unknown task." }, 400);
-        if (body.done) d.done[k] = true; else delete d.done[k];
-        await saveFamily(env, s.familyId, d); return json({ ok: true });
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(body?.ymd)) return json({ error: "Unknown task." }, 400);
+        return save(d => {
+          if (!d.tasks.some(t => t.id === body?.taskId)) return "Unknown task.";
+          if (body.done) d.done[k] = true; else delete d.done[k];
+        });
       }
       case "POST /api/parse": {
         if (!env.ANTHROPIC_API_KEY) return json({ error: "AI is not set up on this planner." }, 400);

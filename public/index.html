@@ -5,6 +5,9 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Family Planner</title>
 <meta name="color-scheme" content="light dark">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#fbf6f1"><meta name="theme-color" media="(prefers-color-scheme: dark)" content="#1d1a22">
+<link rel="manifest" href="/manifest.webmanifest"><link rel="icon" href="/icon-192.png"><link rel="apple-touch-icon" href="/icon-180.png">
+<meta name="apple-mobile-web-app-title" content="Planner">
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@500;600;700&family=Nunito:wght@500;600;700;800&display=swap" rel="stylesheet">
 <style>
@@ -84,6 +87,11 @@ const ICON={medicine:'💊',doctor:'🩺',call:'📞',bills:'🧾',errand:'🛒'
 const DAYN=['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
 let S=null, view='today', who=localStorage.getItem('pp-who')||'', preview=null;
 
+/* ---------- install as an app ---------- */
+let installEvt=null, IOS_TIP=/iPhone|iPad/.test(navigator.userAgent)&&!navigator.standalone&&!localStorage.getItem('pp-ios');
+addEventListener('beforeinstallprompt',e=>{e.preventDefault();installEvt=e;if(S&&!document.querySelector('dialog[open]')&&!preview&&!/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName))render()});
+if('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(()=>{});
+
 function toast(m){const t=$('#toast');t.textContent=m;t.classList.add('on');clearTimeout(toast.t);toast.t=setTimeout(()=>t.classList.remove('on'),2600)}
 async function api(path,body,method){
   if(DEMO) return demoApi(path,body);
@@ -133,7 +141,7 @@ async function demoApi(path,body){
   throw new Error('Not available in the demo.');
 }
 
-async function refresh(){S=await api('/api/state'); if(!S.people.find(p=>p.id===who)) who=(S.people.find(p=>p.relation==='me')||S.people[0]||{}).id||''; render()}
+async function refresh(){S=await api('/api/state');S.base=structuredClone(S.people); if(!S.people.find(p=>p.id===who)) who=(S.people.find(p=>p.relation==='me')||S.people[0]||{}).id||''; render()}
 
 const PRIVACY=`<details class="hint" style="margin-top:14px;text-align:left"><summary>Privacy</summary><p>Your planner (names, emails, time zones, tasks and lists) is stored on Cloudflare and is only visible to you after you log in. When you use the AI box, the sentence you type and your family's names and time zones are sent to Anthropic's Claude to create the tasks. Emails are sent through Brevo. People you add get nothing until they confirm by email, and every email has a link to stop them. You can delete your account and all its data at any time from the People tab.</p></details>`;
 function login(msg){
@@ -196,6 +204,7 @@ function render(){
   $('#app').innerHTML=`
   <header class="top"><h1><span>🌷</span>Family Planner</h1><div class="clocks">${clocks}</div>${S.demo?'':'<button class="btn small ghost" id="logout">Log out</button>'}</header>
   ${S.demo?`<div class="banner demo"><b>Demo with a sample family.</b> Your changes stay in this browser only. No emails are sent, and the AI box shows a sample result. <button class="btn small ghost" id="reset">Reset demo</button> <a href="https://github.com/valikaraj/family-planner">View the code</a></div>`:''}
+  ${installEvt?`<div class="banner row"><span style="flex:1">📱 Put Family Planner on this device like an app.</span><button class="btn small" id="inst">Install app</button></div>`:IOS_TIP?`<div class="banner row"><span style="flex:1">📱 Get the app: in Safari tap Share, then “Add to Home Screen”.</span><button class="btn small ghost" id="iosx">Got it</button></div>`:''}
   ${warn.map(w=>`<div class="banner">${esc(w)}</div>`).join('')}
   ${P.length&&view!=='lists'?`<section class="card ai" aria-label="Plan with AI">
     <h2 style="font-size:20px;margin-bottom:8px">What should I plan? ✨</h2>
@@ -206,6 +215,8 @@ function render(){
   <section id="main"></section>
   ${P.length&&view!=='lists'?`<button class="btn fab" id="add">+ Add task</button>`:''}`;
   document.querySelectorAll('.tab').forEach(b=>b.onclick=()=>{view=b.dataset.v;render()});
+  if($('#inst')) $('#inst').onclick=async()=>{const e=installEvt;installEvt=null;await e.prompt();render()};
+  if($('#iosx')) $('#iosx').onclick=()=>{IOS_TIP=false;localStorage.setItem('pp-ios','1');render()};
   if($('#aib')) $('#aib').onclick=aiPlan;
   if($('#logout')) $('#logout').onclick=async()=>{await fetch('/api/logout',{method:'POST'});S=null;login()};
   if($('#reset')) $('#reset').onclick=()=>{localStorage.removeItem('pp-demo');DD=null;preview=null;refresh()};
@@ -293,7 +304,7 @@ function renderPeople(){
   const collect=()=>[...document.querySelectorAll('.person')].map((el,i)=>{const g=n=>el.querySelector(`[name=${n}]`).value.trim();return{id:(S.people[i]||{}).id,name:g('name'),email:g('email'),relation:g('relation'),tz:g('tz'),summaryHour:+g('summaryHour')}});
   $('#addp').onclick=()=>{S.people=collect();S.people.push({name:'',email:'',relation:'parent',tz:'Asia/Kolkata',summaryHour:7});renderPeople()};
   document.querySelectorAll('[data-rm]').forEach(b=>b.onclick=()=>{const l=collect();l.splice(+b.dataset.rm,1);S.people=l;renderPeople()});
-  $('#pf').onsubmit=async e=>{e.preventDefault();try{const r=await api('/api/people',{people:collect()},'PUT');toast(r.failed&&r.failed.length?'Saved, but: '+r.failed.join('; '):r.invited&&r.invited.length?'Saved ✓ Invitation sent to '+r.invited.join(', '):'Saved ✓');await refresh();view='today';render()}catch(er){toast(er.message)}};
+  $('#pf').onsubmit=async e=>{e.preventDefault();try{const r=await api('/api/people',{people:collect(),base:S.base},'PUT');toast(r.failed&&r.failed.length?'Saved, but: '+r.failed.join('; '):r.invited&&r.invited.length?'Saved ✓ Invitation sent to '+r.invited.join(', '):'Saved ✓');await refresh();view='today';render()}catch(er){toast(er.message)}};
   if($('#cpf')) $('#cpf').onsubmit=async e=>{e.preventDefault();try{await api('/api/family/password',{current:$('#cp0').value,password:$('#cp1').value});$('#cpf').reset();toast('Password changed ✓ Tell your family the new one.')}catch(er){toast(er.message)}};
   if($('#delf')) $('#delf').onsubmit=async e=>{e.preventDefault();if(!confirm('Delete your planner and all its data?'))return;try{await api('/api/account/delete',{confirm:$('#delc').value.trim().toLowerCase()});S=null;login('Your account and all its data were deleted.')}catch(er){toast(er.message)}};
   document.querySelectorAll('[data-test],[data-morn]').forEach(b=>b.onclick=async()=>{b.disabled=true;try{await api('/api/test-email',{personId:b.dataset.test||b.dataset.morn,kind:b.dataset.morn?'morning':'test'});toast('Email sent ✓ (check Spam too)')}catch(e){toast(e.message)}b.disabled=false});
@@ -353,7 +364,7 @@ if(DEMO) document.title='Family Planner demo';
 const PATH=location.pathname.replace(/\/$/,'');
 if(PATH==='/signin') signinPage();
 else if(PATH==='/confirm'||PATH==='/unsubscribe') personLinkPage(PATH.slice(1));
-else refresh().catch(e=>{if(e.message!=='login')toast(e.message)});
+else refresh().catch(e=>{if(e.message==='login')return;toast(e.message);if(!navigator.onLine){$('#app').innerHTML='<div class="login card"><h1>🌷 Family Planner</h1><p class="hint">You are offline. Your plan will show when you are back online.</p></div>';addEventListener('online',()=>location.reload())}});
 setInterval(()=>{if(S&&!document.querySelector('dialog[open]')&&!preview&&document.activeElement?.tagName!=='INPUT'&&document.activeElement?.tagName!=='TEXTAREA')refresh().catch(()=>{})},60000);
 </script>
 </body>

@@ -11,6 +11,7 @@ A small web app for adult children who look after parents in another city or cou
 - **Email reminders** go to whoever needs them, at the right moment or ahead of time (10 min, 1 hour, 1 day).
 - **A morning plan email** for each person, with a short note written by Claude.
 - **Shared lists** for groceries and to-dos that need no time or reminder. Everyone in the family adds to and checks off the same lists.
+- **Installs like an app** on Android, iPhone and computers (a PWA: `manifest.webmanifest` + `sw.js`), with no app store.
 - A check list for each day, so you can see what's done.
 - **Anyone can sign up:** pick a family name and a family password. Everyone in the family logs in with those two, no email needed. Emails are only for reminders. Each family gets its own private planner and can invite parents and siblings.
 
@@ -32,6 +33,7 @@ A small web app for adult children who look after parents in another city or cou
 - **Every family is isolated:** each request loads only the signed-in family's planner, and every ID is validated on the server.
 - **Consent before email:** people you add get a single invitation and nothing else until they tap "Yes, send me reminders". Every email has a one-click "Stop these emails" link.
 - **Limits keep it on free tiers:** login emails per address and per network, AI requests and emails per family per day, a global daily email cap under Brevo's 300/day, and a maximum number of families (see `[vars]` in `wrangler.toml`).
+- **Nobody's changes get lost:** a save only goes through if the planner hasn't changed since it was read; otherwise it is redone on the newest copy. Edits to people are merged field by field (`src/people.ts`).
 - **Delete my account** removes the family's planner, people, tasks and sessions.
 
 ## Run it
