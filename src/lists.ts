@@ -21,6 +21,18 @@ export function applyListOp(lists: FamilyList[], op: any, newId: () => string): 
     if (lists.length >= MAX_LISTS) return `Up to ${MAX_LISTS} lists per family.`;
     return [...lists, { id: newId(), name, kind: op.kind === "grocery" ? "grocery" : "todo", items: [] }];
   }
+  if (op?.type === "addItems") {                           // from the planning box; makes the list if there is none
+    const texts = (Array.isArray(op.items) ? op.items : []).map((t: any) => String(t || "").trim().slice(0, 120)).filter(Boolean) as string[];
+    if (!texts.length) return "Nothing to add.";
+    let to = lists.find(l => l.id === op.listId), all = lists;
+    if (!to) {
+      const made = applyListOp(lists, { type: "addList", name: op.name, kind: op.kind }, newId);
+      if (typeof made === "string") return made;
+      all = made; to = made[made.length - 1];
+    }
+    if (to.items.length + texts.length > MAX_ITEMS) return `Up to ${MAX_ITEMS} items per list. Clear the checked ones first.`;
+    return all.map(l => (l === to ? { ...l, items: [...l.items, ...texts.map(text => ({ id: newId(), text, done: false }))] } : l));
+  }
   const list = lists.find(l => l.id === op?.listId);
   if (!list) return "That list no longer exists.";
   const withItems = (items: ListItem[]) => lists.map(l => (l === list ? { ...l, items } : l));

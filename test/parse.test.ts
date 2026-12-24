@@ -37,7 +37,7 @@ console.log(`ok - ${cases.length} everyday sentences`);
 
 const asks: [string, RegExp][] = [
   ["Amma BP tablet every day at 8", /am or pm/], ["Amma BP tablet every day", /What time/], ["water plants every other day at 8am", /every other day/],
-  ["dentist 1/5 at 4pm", /month's name/], ["Dentist 31 Feb 4pm", /does not exist/], ["call bank today 9am", /already passed/], ["hello there", /What time|could not/], ["8am every day", /What should I/],
+  ["dentist 1/5 at 4pm", /month's name/], ["Dentist 31 Feb 4pm", /does not exist/], ["call bank today 9am", /already passed/], ["8am every day", /What should I/],
   ["Amma tablet every week at 8am", /Which day/], ["Don't call Amma today", /only add/], ["Amma tablet at 25:00 daily", /can't read the time/], ["pay rent on 1st of every month 9am", /every month/],
 ];
 for (const [t, q] of asks) { const r = run(t); assert.match(r.question, q, t); assert.equal(r.tasks.length, 0, t); }
@@ -48,10 +48,33 @@ const m = run("Amma BP tablet daily 8am").tasks[0];
 assert.deepEqual([m.notify, m.remindBefore, m.alertAfter], [["amma", "me"], 0, 30]);
 assert.equal(run("Nanna eye doctor tomorrow 11am, remind me 2 hours before").tasks[0].remindBefore, 120);
 assert.deepEqual(run("Call Amma every Sunday 7pm").tasks[0].notify, ["me"]);
-const mix = run("Call Amma every Sunday 7pm. Pay rent.");
-assert.equal(mix.tasks.length, 1); assert.equal(mix.unclear, "Pay rent");
+const solo = run("Call Mom's doctor every day 8am India time", [fam[0]]).tasks[0];
+assert.deepEqual([solo.time, solo.tz, solo.forPerson], ["08:00", "Asia/Kolkata", "me"]);
+assert.equal(run("Call bank at 9am London time", [fam[0]]).tasks[0].date, "2026-12-25");
+assert.equal(solo.title, "Call Mom's doctor");
+const alone = run("Mom's BP tablet every day 8am", [fam[0]]); assert.equal(alone.tasks[0].title, "Mom's BP tablet"); assert.match(alone.note, /not in your planner yet/);
+assert.match(run("Mom's BP tablet every day 8am her time", [fam[0]]).question, /Which country/);
+const mix = run("Call Amma every Sunday 7pm. Amma BP tablet.");
+assert.equal(mix.tasks.length, 1); assert.equal(mix.unclear, "Amma BP tablet");
 assert.match(run("Amma BP tablet every morning").note, /8:00 AM/);
 assert.match(run("Amma's tablet at 8am for 5 days").note, /not stop by itself after 5 days/);
 const two = run("call Amma every day 7am and Nanna every day 8am"); assert.equal(two.tasks.length, 1); assert.match(two.question, /What should I/);
 assert.equal(brief("లక్ష్మి BP tablet 8am daily", [fam[0], P("l", "లక్ష్మి", "Asia/Kolkata", "parent")])[0].split(" | ")[1], "l");
-console.log("ok - who is told, early reminders, half-clear notes, Telugu names\n\n3 tests passed");
+console.log("ok - who is told, early reminders, half-clear notes, Telugu names");
+
+const L = (t: string, lists?: any) => { const r = parseText(t, fam, now, lists); return [r.tasks.length, ...r.lists.map(l => `${l.listId || "new"}/${l.name}: ${l.items.join(" | ")}`)]; };
+const G = "groceries/Groceries: ", D = "todo/To do: ";
+const listCases: [string, any[]][] = [
+  ["add milk and eggs to groceries", [0, G + "Milk | Eggs"]], ["Add 2 kg rice, tomatoes and curd to the grocery list", [0, G + "2 kg rice | Tomatoes | Curd"]],
+  ["buy milk, eggs, rice", [0, G + "Milk | Eggs | Rice"]], ["we need onions and coriander", [0, G + "Onions | Coriander"]], ["remind me to buy milk", [0, G + "Milk"]], ["buy milk today", [0, G + "Milk"]],
+  ["Groceries: milk, eggs", [0, G + "Milk | Eggs"]], ["shopping list: soap", [0, G + "Soap"]], ["put salt on my shopping list", [0, G + "Salt"]],
+  ["add renew passport and visa to to-do", [0, D + "Renew passport and visa"]], ["to do: call plumber, ask price", [0, D + "Call plumber, ask price"]], ["Renew passport", [0, D + "Renew passport"]], ["pay rent", [0, D + "Pay rent"]],
+  ["add shampoo to pharmacy list", [0, "new/Pharmacy: Shampoo"]],
+  ["buy milk and call mom at 7pm", [1, G + "Milk"]], ["Buy milk, eggs. Call Mom every Sunday 7pm. Renew passport.", [1, G + "Milk | Eggs", D + "Renew passport"]],
+  ["buy vegetables tomorrow 6pm", [1]], ["order rice every Friday at 8pm", [1]],
+];
+for (const [t, want] of listCases) assert.deepEqual(L(t), want, t);
+assert.deepEqual(L("add milk to groceries", []), [0, "new/Groceries: Milk"]);
+assert.deepEqual(L("add tape to hardware", [{ id: "h", name: "Hardware", kind: "grocery", items: [] }]), [0, "h/Hardware: Tape"]);
+assert.match(run("Amma BP tablet").question, /What time/); assert.match(run("buy milk tomorrow").question, /What time/);
+console.log(`ok - ${listCases.length + 4} list sentences\n\n4 tests passed`);

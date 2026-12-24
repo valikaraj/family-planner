@@ -27,7 +27,8 @@ export interface Task {
   title: string;
   notes: string;
   forPerson: string;     // whose day/time zone the time is in
-  time: string;          // HH:MM in forPerson's time zone
+  time: string;          // HH:MM in the task's time zone
+  tz?: string;           // the task's own time zone; missing = forPerson's
   repeat: Repeat;
   remindBefore: number;  // minutes before the time to send the reminder
   notify: string[];      // person ids who get the reminder email
@@ -100,7 +101,15 @@ export function occursOn(task: Task, ymd: string): boolean {
 }
 
 export function tzOf(task: Task, people: Person[]): string {
-  return people.find(p => p.id === task.forPerson)?.tz ?? "UTC";
+  return task.tz || (people.find(p => p.id === task.forPerson)?.tz ?? "UTC");
+}
+/** "India", "New York", "London" ... */
+export const zoneName = (tz: string) => /^Asia\/(Kolkata|Calcutta)$/.test(tz) ? "India" : tz.split("/").pop()!.replace(/_/g, " ");
+/** The time as `to` sees it, plus the task's own time when that is different. */
+export function whenFor(o: Occurrence, to: Person, people: Person[]): string {
+  const tz = tzOf(o.task, people), mine = fmtTime(o.at, to.tz);
+  if (tz === to.tz) return mine;
+  return `${mine} your time (${fmtTime(o.at, tz)} ${o.task.tz ? `${zoneName(tz)} time` : `for ${people.find(p => p.id === o.task.forPerson)?.name ?? "them"}`})`;
 }
 
 /** Every occurrence whose task time falls between `from` and `to`. */

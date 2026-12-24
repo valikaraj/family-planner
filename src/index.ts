@@ -2,7 +2,7 @@
 // signs people in with one-time email links, and every minute emails the reminders and morning plans that are due.
 import {
   type Data, type Person, type Task, type Occurrence, type Repeat,
-  addDays, agendaFor, alertPeople, dueReminders, missedTasks, emptyData, fmtDay, fmtTime, validTz, zoned,
+  addDays, agendaFor, alertPeople, dueReminders, missedTasks, whenFor, zoneName, emptyData, fmtDay, fmtTime, validTz, zoned,
 } from "./schedule.ts";
 import { applyListOp, cleanLists, starterLists } from "./lists.ts";
 import { httpsRedirect, secure } from "./security.ts";
@@ -152,6 +152,7 @@ function cleanTask(t: any, people: Person[]): Task | string {
   const cats = ["medicine", "doctor", "call", "bills", "errand", "health", "other"];
   return {
     id: typeof t?.id === "string" && /^[a-z0-9-]{1,40}$/.test(t.id) ? t.id : uid(),
+    ...(t?.tz && validTz(String(t.tz)) ? { tz: String(t.tz) } : {}),
     title, notes: String(t?.notes || "").slice(0, 400), forPerson: t.forPerson, time: t.time, repeat,
     remindBefore: Math.max(0, Math.min(10080, Math.round(Number(t?.remindBefore) || 0))),
     notify: [...new Set((t?.notify || []).filter((id: string) => ids.has(id)))] as string[],
@@ -176,7 +177,10 @@ function agendaView(d: Data, now: Date, days = 7) {
           items: agendaFor(d, p, ymd).map(o => ({
             taskId: o.task.id, ymd: o.ymd, title: o.task.title, category: o.task.category, notes: o.task.notes,
             time: fmtTime(o.at, p.tz), at: o.at.toISOString(),
-            otherTimes: d.people.filter(q => q.tz !== p.tz).map(q => ({ name: q.name, time: fmtTime(o.at, q.tz) })),
+            otherTimes: [
+              ...(o.task.tz && o.task.tz !== p.tz ? [{ name: `${zoneName(o.task.tz)} time`, time: fmtTime(o.at, o.task.tz), zone: true }] : []),
+              ...d.people.filter(q => q.tz !== p.tz).map(q => ({ name: q.name, time: fmtTime(o.at, q.tz), zone: false })),
+            ],
             done: !!d.done[`${o.task.id}|${o.ymd}`],
           })),
         };
@@ -197,8 +201,7 @@ async function sendLimited(env: Env, fid: string, fn: () => Promise<void>) {
 }
 
 async function sendReminder(env: Env, origin: string, fid: string, d: Data, o: Occurrence, to: Person) {
-  const forP = d.people.find(p => p.id === o.task.forPerson)!;
-  const when = fmtTime(o.at, to.tz) + (forP.tz !== to.tz ? ` your time (${fmtTime(o.at, forP.tz)} for ${forP.name})` : "");
+  const when = whenFor(o, to, d.people);
   const lead = o.task.remindBefore ? `in ${o.task.remindBefore >= 60 ? Math.round(o.task.remindBefore / 60) + " hour(s)" : o.task.remindBefore + " min"}` : "now";
   const subject = `${ICON[o.task.category] || ""} ${o.task.title} · ${lead === "now" ? "now" : fmtTime(o.at, to.tz)}`.trim();
   const body = `<p style="font-size:16px;margin:0 0 8px">${esc(o.task.title)} is ${lead === "now" ? "due <b>now</b>" : `coming up <b>${esc(lead)}</b>`}.</p>
@@ -240,7 +243,7 @@ const forget = (env: Env, key: string) => env.DB.prepare("DELETE FROM sent WHERE
 
 async function sendMissed(env: Env, origin: string, fid: string, d: Data, o: Occurrence, to: Person): Promise<boolean> {
   const forP = d.people.find(p => p.id === o.task.forPerson)!, late = `${o.task.alertAfter} min`;
-  const when = fmtTime(o.at, to.tz) + (forP.tz !== to.tz ? ` your time (${fmtTime(o.at, forP.tz)} for ${forP.name})` : "");
+  const when = whenFor(o, to, d.people);
   const text = `Not checked off ${late} after ${when}. You may want to check with ${forP.id === to.id ? "your family" : forP.name}.`;
   const r = await pushTo(env, fid, to.id, { title: `⚠️ Not done yet: ${o.task.title}`, body: text, tag: `x:${o.task.id}:${o.ymd}`, done: { taskId: o.task.id, ymd: o.ymd } });
   if (r.sent) return true;
@@ -262,8 +265,7 @@ async function runSchedule(env: Env, now: Date) {
         const to = d.people.find(p => p.id === pid); if (!to) continue;
         const pkey = `p:${f.id}:${o.task.id}:${o.ymd}:${pid}`;
         if (await once(env, pkey)) {
-          const forP = d.people.find(p => p.id === o.task.forPerson)!;
-          const when = fmtTime(o.at, to.tz) + (forP.tz !== to.tz ? ` (${fmtTime(o.at, forP.tz)} for ${forP.name})` : "");
+          const when = whenFor(o, to, d.people);
           const r = await pushTo(env, f.id, pid, { title: `${ICON[o.task.category] || ""} ${o.task.title}`.trim(), body: [when, o.task.notes].filter(Boolean).join(" · "), tag: `r:${o.task.id}:${o.ymd}`, done: { taskId: o.task.id, ymd: o.ymd } });
           if (r.sent) sent.push(pkey); else if (r.failed) await forget(env, pkey);      // try again next minute
         }
@@ -338,7 +340,7 @@ export default {
     if (route === "POST /api/demo/parse") {
       const people = (Array.isArray(body?.people) ? body.people : []).slice(0, 8).map((p: any) => cleanPerson(p)).filter((p: any) => typeof p !== "string") as Person[];
       if (!people.length) return json({ error: "Add a person first." }, 400);
-      return json(parseText(String(body?.text || "").slice(0, 1500), people, new Date()));
+      return json(parseText(String(body?.text || "").slice(0, 1500), people, new Date(), cleanLists(body?.lists)));
     }
 
     if (route === "POST /api/demo/lists") {
@@ -512,7 +514,7 @@ export default {
       }
       case "POST /api/parse": {
         const text = String(body?.text || "").trim().slice(0, 1500); if (!text) return json({ error: "Type what to plan." }, 400);
-        return json(parseText(text, d.people, now));
+        return json(parseText(text, d.people, now, d.lists ?? starterLists()));
       }
       case "POST /api/push": {                              // this device wants notifications for one person
         const { endpoint, p256dh, auth, personId } = body ?? {};

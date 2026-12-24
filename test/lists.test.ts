@@ -26,6 +26,12 @@ test("add and delete a list", () => {
   assert.equal(a.length, 3);
   assert.deepEqual(ok(applyListOp(a, { type: "removeList", listId: "todo" }, id)).map(l => l.name), ["Groceries", "Pharmacy"]);
 });
+test("addItems uses the list, or makes it", () => {
+  assert.deepEqual(ok(applyListOp(starterLists(), { type: "addItems", listId: "groceries", items: ["Milk", " ", "Eggs"] }, id))[0].items.map(i => i.text), ["Milk", "Eggs"]);
+  const l = ok(applyListOp([], { type: "addItems", listId: "", name: "Pharmacy", kind: "todo", items: ["Soap"] }, id));
+  assert.deepEqual([l.length, l[0].name, l[0].items[0].text], [1, "Pharmacy", "Soap"]);
+  assert.equal(typeof applyListOp(starterLists(), { type: "addItems", listId: "groceries", items: [] }, id), "string");
+});
 test("bad input gives a message", () => {
   for (const op of [null, { type: "add", listId: "nope", text: "x" }, { type: "add", listId: "todo", text: " " }, { type: "addList", name: "" }, { type: "zap", listId: "todo" },
     { type: "add", listId: "groceries", text: "x,".repeat(MAX_ITEMS + 1) }]) assert.equal(typeof applyListOp(starterLists(), op, id), "string");

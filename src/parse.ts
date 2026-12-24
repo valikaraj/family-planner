@@ -1,13 +1,16 @@
 // Our own sentence reader: turns "Mom's BP tablet every day 8am her time" into planner tasks.
 // Plain rules, no outside AI, so it is free, instant and private. When it is not sure it asks instead of guessing.
+import { starterLists, type FamilyList, type ListKind } from "./lists.ts";
 import { addDays, localToUtc, zoned, type Category, type Person } from "./schedule.ts";
 
 export interface ParsedTask {
-  title: string; notes: string; forPerson: string; time: string;
+  title: string; notes: string; forPerson: string; time: string; tz: string;
   repeatType: "once" | "daily" | "weekly"; date: string; days: number[];
   remindBefore: number; alertAfter: number; notify: string[]; category: Category;
 }
-export interface Parsed { tasks: ParsedTask[]; question: string; note: string; unclear: string; }
+/** Things to put on a shared list. An empty listId means the list has to be made first. */
+export interface ParsedList { listId: string; name: string; kind: ListKind; items: string[]; }
+export interface Parsed { tasks: ParsedTask[]; lists: ParsedList[]; question: string; note: string; unclear: string; }
 
 export const REMIND_CHOICES = [0, 5, 10, 15, 30, 60, 120, 1440];
 const L = "(?<![\\p{L}\\p{N}])", R = "(?![\\p{L}\\p{N}])";                 // word edges that also work outside English
@@ -67,6 +70,33 @@ function mentioned(s: string, people: Person[]): { ids: string[]; ask: string; w
   return { ids: found.map(f => f.id), ask, words: new Map(found.map(f => [f.id, f.w])) };
 }
 
+const SHOP = /^\s*(?:please\s+)?(?:remind\s+(?:me|us)\s+to\s+)?(?:buy|get|add|put|(?:we|i)\s+need(?:\s+to\s+(?:buy|get))?|need\s+to\s+(?:buy|get)|pick\s+up|shop\s+for)\s+/i;
+const DAYISH = word(`${ANYDAY}|every|each|daily|weekly|monthly|tomorrow|tonight|weekdays?|weekends?|\\d{1,2}(?:st|nd|rd|th)|\\d{1,2}\\s+(?:${ANYMONTH})|(?:${ANYMONTH})\\s+\\d{1,2}|in\\s+\\d+\\s+days?|20\\d\\d-\\d\\d-\\d\\d`);
+
+/** Reads "add milk and eggs to groceries", "groceries: milk, eggs" or "buy milk, eggs". Null if it is not about a list. */
+function forList(raw: string, lists: FamilyList[]): ParsedList | null {
+  const norm = (s: string) => s.toLowerCase().replace(/^(?:the|my|our)\s+/, "").replace(/\s+list$/, "").replace(/[\s-]+/g, "").replace(/(?:ies|y|s)$/, "");
+  const find = (said: string): ParsedList | null => {
+    const n = norm(said), hit = lists.find(l => norm(l.name) === n);
+    if (hit) return { listId: hit.id, name: hit.name, kind: hit.kind, items: [] };
+    const kind: ListKind | "" = /^(?:grocer|shopping|shop)$/.test(n) ? "grocery" : /^(?:todo|task)$/.test(n) ? "todo" : "";
+    if (kind) { const l = lists.find(x => x.kind === kind); return { listId: l?.id ?? "", name: l?.name ?? (kind === "grocery" ? "Groceries" : "To do"), kind, items: [] }; }
+    const name = said.replace(/^(?:the|my|our)\s+/i, "").replace(/\s+list$/i, "").trim();
+    return /\slist$/i.test(said) && name ? { listId: "", name: (name[0].toUpperCase() + name.slice(1)).slice(0, 40), kind: "todo", items: [] } : null;   // "pharmacy list": a new one
+  };
+  const split = (s: string, kind: ListKind) => (kind === "grocery" ? s.split(/\s*,\s*(?:and\s+)?|\s+(?:and|&)\s+/i) : [s]).map(t => t.replace(/^(?:some|the)\s+/i, "").trim()).filter(Boolean).map(t => t[0].toUpperCase() + t.slice(1));
+  const s = raw.trim();
+  let m = /^(?:please\s+)?(?:add|put|write|include)\s+(.+)\s+(?:to|on|in|into)\s+((?:(?:the|my|our)\s+)?[\p{L}\p{N} -]+?)$/iu.exec(s), to = m && find(m[2]);
+  if (m && to) return { ...to, items: split(m[1], to.kind) };
+  m = /^((?:(?:the|my|our)\s+)?[\p{L}\p{N} -]+?)\s*:\s*(.+)$/iu.exec(s); to = m && find(m[1]);
+  if (m && to) return { ...to, items: split(m[2], to.kind) };
+  if (SHOP.test(s) && !/^(?:please\s+)?(?:add|put)\b/i.test(s) && !hasTime(s) && !DAYISH.test(s)) {
+    to = find("groceries")!;
+    return { ...to, items: split(s.replace(SHOP, "").replace(word("(?:for\\s+)?today"), "").replace(/\s+(?:please)$/i, ""), "grocery") };
+  }
+  return null;
+}
+
 /** Splits a note into one piece per task: a new task starts after a time, when more words follow. */
 function clauses(text: string): string[] {
   const clean = text.replace(/[’‘]/g, "'").replace(/\b([ap])\.\s?m\b\.?/gi, "$1m").replace(/\bdr\./gi, "Dr").replace(/\s*\n\s*/g, "; ");
@@ -76,7 +106,9 @@ function clauses(text: string): string[] {
     for (const part of sentence.split(/(,\s*(?:and\s+|then\s+)?|\s+(?:and|then|&)\s+)/i)) {
       const isJoin = /^(?:,\s*(?:and\s+|then\s+)?|\s+(?:and|then|&)\s+)$/i.test(part);
       const early = /^\s*(?:remind|alert|notify|tell)\s+(?:\S+\s+)?(?:\d+|an?|one|half an)\s*(?:min|hour|hr|day)/i.test(part);   // "…, remind me 2 hours before"
-      if (!isJoin && !early && cur && hasTime(cur) && (new RegExp(`^\\s*(?:${VERBS})\\b`, "i").test(part) || (hasTime(part) && content(part)))) { out.push(cur); cur = part; }
+      const afterShopping = SHOP.test(cur) && /^\s*(?:call|phone|pay|remind|take|book|give|visit|send|meet|video)\b/i.test(part);   // "buy milk and call mom at 7pm"
+      if (!isJoin && afterShopping) { out.push(cur); cur = part; }
+      else if (!isJoin && !early && cur && hasTime(cur) && (new RegExp(`^\\s*(?:${VERBS})\\b`, "i").test(part) || (hasTime(part) && content(part)))) { out.push(cur); cur = part; }
       else cur += part;
     }
     out.push(cur);
@@ -98,8 +130,10 @@ function to24(h: number, mi: number, ap: string | undefined, part: string | unde
   return null;                                            // morning or evening? ask
 }
 
-export function parseText(text: string, people: Person[], now: Date): Parsed {
+export function parseText(text: string, people: Person[], now: Date, lists: FamilyList[] = starterLists()): Parsed {
   const me = people.find(p => p.relation === "me") ?? people[0];
+  const forLists: ParsedList[] = [];
+  const putOn = (p: ParsedList) => { const same = forLists.find(x => x.listId === p.listId && x.name === p.name); if (same) same.items.push(...p.items); else forLists.push(p); };
   const tasks: ParsedTask[] = [], questions: string[] = [], notes: string[] = [], unclear: string[] = [];
   const allowed = (n: number) => REMIND_CHOICES.reduce((a, b) => (Math.abs(b - n) < Math.abs(a - n) ? b : a));
 
@@ -107,6 +141,8 @@ export function parseText(text: string, people: Person[], now: Date): Parsed {
     const ask = (q: string) => { questions.push(q); unclear.push(raw); };
     let s = ` ${raw} `, until = "";
     if (/^\s*(?:please\s+)?(?:don't(?!\s+forget)|do not(?!\s+forget)|cancel|delete|stop|remove)\b/i.test(raw)) { ask(`I can only add tasks here. To change or delete one, open “All tasks” (“${raw}”).`); continue; }
+    const onList = forList(raw, lists);
+    if (onList?.items.length) { putOn(onList); continue; }
     // "from 3pm to 4pm": one task at the start time
     s = s.replace(/(?:\bfrom\s+)?\b(\d{1,2}(?:[:.]\d{2})?)\s*(am|pm)?\s*(?:-|–|to|until|till)\s*(\d{1,2}(?:[:.]\d{2})?)\s*(am|pm)\b/i, (all, a, ap, b, bp) => {
       if (!ap && (parseFloat(a) >= 12 || parseFloat(a) > parseFloat(b))) return all;
@@ -122,12 +158,12 @@ export function parseText(text: string, people: Person[], now: Date): Parsed {
 
     // whose time
     const who = mentioned(s.replace(word("[\\p{L}]+'s\\s+time"), " "), people);
-    let zone: string | undefined;
+    let zone: string | undefined, ownTz = "";            // ownTz: a zone nobody in the family is in
     if (cut(word("(?:in\\s+)?(?:my|our)\\s+(?:own\\s+)?time(?:\\s*zone)?"))) zone = me.id;
     else if (cut(word("(?:in\\s+)?(?:her|his|their)\\s+(?:own\\s+)?time(?:\\s*zone)?"))) {
       const parents = people.filter(p => p.relation === "parent");
       zone = who.ids.find(id => id !== me.id) ?? (parents.length && parents.every(p => p.tz === parents[0].tz) ? parents[0].id : undefined);
-      if (!zone) { ask(`Whose time do you mean in “${raw}”? Please use their name.`); continue; }
+      if (!zone) { ask(people.length > 1 ? `Whose time do you mean in “${raw}”? Please use their name.` : `Which country's time in “${raw}”? Write it like “8am India time”, or add your family under People.`); continue; }
     } else {
       const m = /([\p{L}]+)'s\s+time/iu.exec(s);
       if (m) { const x = mentioned(m[1], people); if (!x.ids.length) { ask(`I don't know who “${m[1]}” is. Add them under People first.`); continue; } zone = x.ids[0]; cut(/(?:in\s+)?[\p{L}]+'s\s+time/iu); }
@@ -135,12 +171,13 @@ export function parseText(text: string, people: Person[], now: Date): Parsed {
         const z = ZONES.map(([w, tz]) => ({ tz, m: word(`(?:in\\s+)?(?:${w})(?:\\s+(?:standard\\s+)?time)`).exec(s) ?? new RegExp(`(?<=\\d\\s*(?:am|pm)?\\s*)${L}(?:${w})${R}`, "iu").exec(s) })).find(x => x.m);
         if (z) {
           const p = [...who.ids.map(id => people.find(q => q.id === id)!), me, ...people].find(q => z.tz.includes(q.tz));
-          if (!p) { ask(`Nobody in your family is in the “${z.m![0].trim()}” zone, so I can't use it for “${raw}”.`); continue; }
-          zone = p.id; s = s.slice(0, z.m!.index) + " " + s.slice(z.m!.index + z.m![0].length);
+          if (p) zone = p.id; else ownTz = z.tz[0];
+          s = s.slice(0, z.m!.index) + " " + s.slice(z.m!.index + z.m![0].length);
         }
       }
     }
-    if (who.ask && !who.ids.length) { ask(`Who is “${who.ask}”? Use the name you saved under People.`); continue; }
+    const known = people.some(p => p.relation === "parent");
+    if (who.ask && !who.ids.length && known) { ask(`Who is “${who.ask}”? Use the name you saved under People.`); continue; }
 
     // patterns the planner cannot repeat
     const odd = word("every\\s+(?:other|second|alternate|\\d+)\\s+\\S+|(?:every|each)\\s+(?:month|year|hour)|monthly|yearly|hourly|alternate\\s+days?|(?:three|four|3|4)\\s+times\\s+(?:a|per)\\s+day|thrice").exec(s);
@@ -168,7 +205,7 @@ export function parseText(text: string, people: Person[], now: Date): Parsed {
     // which days
     let repeatType: ParsedTask["repeatType"] | "" = "", days: number[] = [], date = "";
     const forGuess = zone ?? (["medicine", "doctor", "health"].includes(cat) || (cat === "other" && who.ids[0] && new RegExp(`^\\s*(?:remind\\s+)?${escRe(who.words.get(who.ids[0])!)}`, "iu").test(s)) ? who.ids[0] ?? me.id : me.id);
-    const person = people.find(p => p.id === forGuess)!, local = zoned(now, person.tz);
+    const tz = ownTz || people.find(p => p.id === forGuess)!.tz, local = zoned(now, tz);
     if (cut(word("every\\s*day|daily|each\\s+day|all\\s+days|nightly"))) repeatType = "daily";
     if (cut(word("(?:every\\s+|on\\s+)?weekdays?"))) { repeatType = "weekly"; days = [1, 2, 3, 4, 5]; }
     if (cut(word("(?:every\\s+|on\\s+)?weekends?"))) { repeatType = "weekly"; days = [0, 6]; }
@@ -221,23 +258,29 @@ export function parseText(text: string, people: Person[], now: Date): Parsed {
     if (led && first !== me.id) title = `${people.find(p => p.id === first)!.name}: ${title}`;
     if (people.some(p => p.name.toLowerCase() === title.toLowerCase())) { ask(`What should I remind about in “${raw}”?`); continue; }
     title = (title + until).slice(0, 120);
+    if (who.ask && !who.ids.length && !zone && !ownTz) notes.push(`“${who.ask}” is not in your planner yet, so I used your time. Add them under People, or write “India time”.`);
     if (course) notes.push(`“${title}” will not stop by itself ${course[0].trim().replace(/^for/i, "after")}. Pause it under All tasks when it is finished.`);
+    if (!times.length && !repeatType && before === null && !course && !["medicine", "doctor"].includes(cat)) {   // no day, no time: a to-do
+      const l = lists.find(x => x.kind === "todo");
+      putOn({ listId: l?.id ?? "", name: l?.name ?? "To do", kind: "todo", items: [title] });
+      notes.push(`“${title}” has no day or time, so it goes on a list. Add a time to get a reminder.`); continue;
+    }
     if (!times.length) { ask(`What time for “${title}”?`); continue; }
 
     if (!repeatType && cat === "medicine") { repeatType = "daily"; notes.push(`I set “${title}” for every day.`); }
     const self = ["medicine", "doctor", "health", "other"].includes(cat);
     const notify = [...new Set([...(self ? who.ids : []), ...(self && forGuess !== me.id ? [forGuess] : []), me.id])];
     for (const time of [...new Set(times)]) {
-      const [h, mi] = time.split(":").map(Number), passed = (ymd: string) => { const [y, m, d] = ymd.split("-").map(Number); return localToUtc(y, m, d, h, mi, person.tz) <= now; };
+      const [h, mi] = time.split(":").map(Number), passed = (ymd: string) => { const [y, m, d] = ymd.split("-").map(Number); return localToUtc(y, m, d, h, mi, tz) <= now; };
       let on = date;
       if (!repeatType) on = passed(local.ymd) ? addDays(local.ymd, 1) : local.ymd;
       else if (repeatType === "once" && passed(on)) { ask(`That time has already passed for “${title}”. Which day do you want?`); continue; }
-      tasks.push({ title, notes: "", forPerson: forGuess, time, repeatType: repeatType || "once", date: repeatType === "once" || !repeatType ? on : "", days: repeatType === "weekly" ? days : [],
+      tasks.push({ title, notes: "", forPerson: forGuess, time, tz: ownTz, repeatType: repeatType || "once", date: repeatType === "once" || !repeatType ? on : "", days: repeatType === "weekly" ? days : [],
         remindBefore: allowed(before ?? ({ medicine: 0, health: 0, doctor: 60, call: 10, bills: 1440 } as Record<string, number>)[cat] ?? 15), alertAfter: cat === "medicine" ? 30 : 0, notify, category: cat });
     }
   }
-  if (!tasks.length && !questions.length) questions.push("I could not find a task in that. Try “Call Mom every Sunday at 7pm”.");
-  return { tasks, question: questions.join(" "), note: [...new Set(notes)].join(" "), unclear: unclear.join(". ") };
+  if (!tasks.length && !forLists.length && !questions.length) questions.push("I could not find a task in that. Try “Call Mom every Sunday at 7pm”.");
+  return { tasks, lists: forLists, question: questions.join(" "), note: [...new Set(notes)].join(" "), unclear: unclear.join(". ") };
 }
 
 /** The short hello at the top of the morning plan. */

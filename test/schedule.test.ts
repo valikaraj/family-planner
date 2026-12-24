@@ -1,3 +1,4 @@
+import { occurrencesBetween as occ, whenFor as wf, zoneName as zn } from "../src/schedule.ts";
 import assert from "node:assert/strict";
 import { localToUtc, zoned, dueReminders, agendaFor, occurrencesBetween, addDays, type Data } from "../src/schedule.ts";
 
@@ -56,3 +57,13 @@ t("my agenda shows Mom's 08:00 IST tablet on the previous evening in Chicago", (
   assert.ok(a.includes("bp") && a.includes("call"), a.join(","));
 });
 console.log(`\n${n} tests passed`);
+
+{ // a task can have its own time zone, with only one person in the family
+  const me = { id: "me", name: "V", email: "", tz: "America/Chicago", relation: "me" as const, summaryHour: 7 };
+  const task = { id: "t", title: "T", notes: "", forPerson: "me", time: "08:00", tz: "Asia/Kolkata", repeat: { type: "daily" as const }, remindBefore: 0, notify: ["me"], category: "other" as const, active: true };
+  const [o] = occ({ people: [me], tasks: [task], done: {} }, new Date("2026-12-24T00:00:00Z"), new Date("2026-12-24T12:00:00Z"));
+  assert.equal(o.at.toISOString(), "2026-12-24T02:30:00.000Z");
+  assert.equal(wf(o, me, [me]).replace(/\u202f/g, " "), "8:30 PM your time (8:00 AM India time)");
+  assert.equal(zn("America/New_York"), "New York");
+  console.log("ok - a task can use its own time zone");
+}

@@ -188,7 +188,7 @@ async function demoApi(path,body){
   if(path==='/api/done'){const k=body.taskId+'|'+body.ymd;if(body.done)DD.done[k]=true;else delete DD.done[k];demoSave();return{ok:true}}
   if(path==='/api/lists'){const r=await fetch('/api/demo/lists',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({lists:DD.lists,op:body.op})});const j=await r.json();if(!r.ok)throw new Error(j.error||'Demo error');DD.lists=j.lists;demoSave();return j}
   if(path==='/api/test-email') throw new Error('Emails are turned off in the demo.');
-  if(path==='/api/parse'){const r=await fetch('/api/demo/parse',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({text:body.text,people:DD.people})});const j=await r.json();if(!r.ok)throw new Error(j.error||'Demo error');return j}
+  if(path==='/api/parse'){const r=await fetch('/api/demo/parse',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({text:body.text,people:DD.people,lists:DD.lists})});const j=await r.json();if(!r.ok)throw new Error(j.error||'Demo error');return j}
   throw new Error('Not available in the demo.');
 }
 
@@ -250,22 +250,24 @@ async function personLinkPage(action){
 
 function render(){
   const P=S.people, me=P.find(p=>p.id===who);
-  const clocks=S.agenda.map(a=>{const p=P.find(x=>x.id===a.person);return `<div class="clock">${esc(p.name)}<b>${esc(a.localTime)}</b></div>`}).join('');
+  const clocks=S.agenda.map(a=>{const p=P.find(x=>x.id===a.person);return `<div class="clock">${esc(p.name)}<b>${esc(a.localTime)}</b></div>`}).join('')+[...new Set(S.tasks.map(t=>t.tz).filter(z=>z&&!P.some(p=>p.tz===z)))].slice(0,3).map(z=>`<div class="clock">${esc(zoneName(z))}<b>${new Date().toLocaleTimeString('en-US',{timeZone:z,hour:'numeric',minute:'2-digit'})}</b></div>`).join('');
   const warn=S.demo?[]:[!S.features.email&&'Email is not connected yet, so reminders will not be sent.'].filter(Boolean);
   $('#app').innerHTML=`
   <header class="top"><h1><span>🌷</span>Family Planner</h1><div class="clocks">${clocks}</div>${APPBTN}${S.demo?'':'<button class="btn small ghost" id="logout">Log out</button>'}</header>
   ${S.demo?`<div class="banner demo"><b>Demo with a sample family.</b> Your changes stay in this browser only. No emails or notifications are sent. <button class="btn small ghost" id="reset">Reset demo</button> <a href="https://github.com/valikaraj/family-planner">View the code</a></div>`:''}
   ${view!=='people'&&!S.demo&&S.features.pushKey&&!pushOn&&(PUSH_OK||IOS)&&!localStorage.getItem('pp-nopush')?`<div class="banner row"><span style="flex:1">🔔 Get reminders as notifications on this device.</span><button class="btn small" id="pgo">Set up</button><button class="btn small ghost" id="pno">Not now</button></div>`:''}
+  ${P.length===1&&view!=='people'&&!S.demo?`<div class="banner row"><span style="flex:1">🌍 Family in another country? Add them, and everyone sees their own local time.</span><button class="btn small" id="addfam">Add family</button></div>`:''}
   ${warn.map(w=>`<div class="banner">${esc(w)}</div>`).join('')}
-  ${P.length&&view!=='lists'?`<section class="card ai" aria-label="Plan in your own words">
+  ${P.length?`<section class="card ai" aria-label="Plan in your own words">
     <h2 style="font-size:20px;margin-bottom:8px">What should I plan? ✨</h2>
-    <textarea id="aiq" placeholder="e.g. Mom's BP tablet every day 8am her time. Call Mom Wed and Sun 7pm my time. Dad's eye doctor Friday 3pm."></textarea>
-    <div class="row" style="margin-top:10px"><button class="btn" id="aib">Plan it</button><span class="hint">Your words become reminders in the right time zones. Check before saving.</span></div>
+    <textarea id="aiq" placeholder="e.g. Mom's BP tablet every day 8am her time. Call Mom Wed and Sun 7pm my time. Add milk and eggs to groceries."></textarea>
+    <div class="row" style="margin-top:10px"><button class="btn" id="aib">Plan it</button><span class="hint">Reminders in the right time zones, or things for your lists. Check before saving.</span></div>
     <div id="pv" class="preview"></div></section>`:''}
   <div class="tabs" role="tablist">${[['today','Today & week'],['lists','Lists'],['tasks','All tasks'],['people','People']].map(([k,l])=>`<button class="tab" role="tab" aria-selected="${view===k}" data-v="${k}">${l}</button>`).join('')}</div>
   <section id="main"></section>
   ${P.length&&view!=='lists'?`<button class="btn fab" id="add">+ Add task</button>`:''}`;
   document.querySelectorAll('.tab').forEach(b=>b.onclick=()=>{view=b.dataset.v;render()});
+  if($('#addfam')) $('#addfam').onclick=()=>{view='people';render();$('#addp').click();[...document.querySelectorAll('.person')].pop().querySelector('input').focus()};
   if($('#pgo')) $('#pgo').onclick=()=>{view='people';render();$('#pcard')?.scrollIntoView()};
   if($('#pno')) $('#pno').onclick=()=>{localStorage.setItem('pp-nopush','1');render()};
   if($('#aib')) $('#aib').onclick=aiPlan;
@@ -287,7 +289,7 @@ function renderToday(){
      <input type="checkbox" ${it.done?'checked':''} data-t="${it.taskId}" data-y="${it.ymd}" aria-label="Mark ${esc(it.title)} done">
      <div class="t">${esc(it.time)}</div>
      <div><div class="ti">${ICON[it.category]||''} ${esc(it.title)}</div>
-     <div class="sub">${it.otherTimes.map(o=>`${esc(o.time)} for ${esc(o.name)}`).join(' · ')}${it.notes?(it.otherTimes.length?' · ':'')+esc(it.notes):''}</div></div></div>`).join(''):`<div class="empty">Nothing planned.</div>`}</div>`).join('')}</div>`;
+     <div class="sub">${it.otherTimes.map(o=>`${esc(o.time)} ${o.zone?'':'for '}${esc(o.name)}`).join(' · ')}${it.notes?(it.otherTimes.length?' · ':'')+esc(it.notes):''}</div></div></div>`).join(''):`<div class="empty">Nothing planned.</div>`}</div>`).join('')}</div>`;
   document.querySelectorAll('.chip').forEach(c=>c.onclick=()=>{who=c.dataset.p;localStorage.setItem('pp-who',who);render()});
   document.querySelectorAll('.item input').forEach(c=>c.onchange=async()=>{try{await api('/api/done',{taskId:c.dataset.t,ymd:c.dataset.y,done:c.checked});c.closest('.item').classList.toggle('done',c.checked);toast(c.checked?'Nice, marked done ✓':'Unmarked')}catch(e){toast(e.message);c.checked=!c.checked}});
 }
@@ -316,7 +318,7 @@ function renderTasks(){
   const T=S.tasks.slice().sort((a,b)=>a.time.localeCompare(b.time));
   $('#main').innerHTML=`<div class="card">${T.length?`<table class="tasks"><tbody>${T.map(t=>`<tr class="${t.active?'':'off'}">
    <td style="font-size:22px">${ICON[t.category]||''}</td>
-   <td><b>${esc(t.title)}</b><div class="hint">${esc(t.time)} ${esc(pname(t.forPerson))}'s time · ${repeatText(t)}${t.remindBefore?` · remind ${t.remindBefore>=60?t.remindBefore/60+'h':t.remindBefore+'m'} before`:''}${t.alertAfter?` · ⚠️ alert after ${t.alertAfter>=60?t.alertAfter/60+'h':t.alertAfter+'m'}`:''}</div>
+   <td><b>${esc(t.title)}</b><div class="hint">${timeOf(t)} · ${repeatText(t)}${t.remindBefore?` · remind ${t.remindBefore>=60?t.remindBefore/60+'h':t.remindBefore+'m'} before`:''}${t.alertAfter?` · ⚠️ alert after ${t.alertAfter>=60?t.alertAfter/60+'h':t.alertAfter+'m'}`:''}</div>
    <div class="hint">Reminds: ${t.notify.map(pname).join(', ')||'nobody'}</div></td>
    <td style="text-align:right;white-space:nowrap"><button class="btn small ghost" data-e="${t.id}">Edit</button> <button class="btn small ghost" data-x="${t.id}" aria-label="Delete ${esc(t.title)}">🗑</button></td></tr>`).join('')}</tbody></table>`:`<div class="empty">No tasks yet. Type a sentence above or press “+ Add task”.</div>`}</div>`;
   document.querySelectorAll('[data-e]').forEach(b=>b.onclick=()=>editTask(S.tasks.find(t=>t.id===b.dataset.e)));
@@ -326,6 +328,8 @@ function renderTasks(){
 const TZ_COMMON=[['Asia/Kolkata','India'],['America/New_York','US Eastern (New York)'],['America/Chicago','US Central (Chicago)'],['America/Denver','US Mountain (Denver)'],['America/Phoenix','Arizona (Phoenix)'],['America/Los_Angeles','US Pacific (Los Angeles)'],['America/Toronto','Canada Eastern (Toronto)'],['Europe/London','UK (London)'],['Asia/Dubai','UAE (Dubai)'],['Asia/Singapore','Singapore'],['Australia/Sydney','Australia (Sydney)']];
 // Some browsers list India under its old name, Asia/Calcutta.
 const TZS=[...new Set((Intl.supportedValuesOf?Intl.supportedValuesOf('timeZone'):[]).map(z=>z==='Asia/Calcutta'?'Asia/Kolkata':z).concat('UTC'))].sort();
+const zoneName=z=>/^Asia\/(Kolkata|Calcutta)$/.test(z)?'India':z.split('/').pop().replace(/_/g,' ');
+const timeOf=t=>`${esc(t.time)} ${t.tz?esc(zoneName(t.tz))+' time':esc(pname(t.forPerson))+"'s time"}`;
 function tzOptions(cur){
   if(cur==='Asia/Calcutta')cur='Asia/Kolkata';
   const common=TZ_COMMON.map(c=>c[0]), rest=TZS.filter(z=>!common.includes(z));
@@ -366,8 +370,9 @@ function taskFields(t){
   const P=S.people; const r=t.repeat||{type:'daily'};
   return `<div class="grid">
    <label class="f" style="grid-column:1/-1">What<input name="title" value="${esc(t.title||'')}" required></label>
-   <label class="f">Whose time<select name="forPerson">${P.map(p=>`<option value="${p.id}" ${t.forPerson===p.id?'selected':''}>${esc(p.name)} (${esc(p.tz)})</option>`).join('')}</select></label>
+   <label class="f">For whom<select name="forPerson">${P.map(p=>`<option value="${p.id}" ${t.forPerson===p.id?'selected':''}>${esc(p.name)} (${esc(p.tz)})</option>`).join('')}</select></label>
    <label class="f">Time<input name="time" type="time" value="${esc(t.time||'08:00')}" required></label>
+   <label class="f">Time zone<select name="tz"><option value="">Same as the person</option>${tzOptions(t.tz||'')}</select></label>
    <label class="f">Repeat<select name="rtype">${[['daily','Every day'],['weekly','Some weekdays'],['once','One time']].map(([v,l])=>`<option value="${v}" ${r.type===v?'selected':''}>${l}</option>`).join('')}</select></label>
    <label class="f rdate">Date<input name="date" type="date" value="${esc(r.date||new Date().toISOString().slice(0,10))}"></label>
    <div class="f rdays" style="grid-column:1/-1"><span class="hint">Weekdays</span><div class="days">${DAYN.map((d,i)=>`<label><input type="checkbox" name="d${i}" ${(r.days||[]).includes(i)?'checked':''}>${d}</label>`).join('')}</div></div>
@@ -380,7 +385,7 @@ function taskFields(t){
 }
 function readTask(root,base){
   const g=n=>root.querySelector(`[name=${n}]`); const type=g('rtype').value;
-  return {...base,title:g('title').value,forPerson:g('forPerson').value,time:g('time').value,
+  return {...base,title:g('title').value,forPerson:g('forPerson').value,time:g('time').value,tz:g('tz').value,
     repeat:type==='once'?{type,date:g('date').value}:type==='weekly'?{type,days:DAYN.map((_,i)=>i).filter(i=>g('d'+i).checked)}:{type},
     remindBefore:+g('remindBefore').value,alertAfter:+g('alertAfter').value,category:g('category').value,notes:g('notes').value,
     notify:S.people.filter(p=>g('n_'+p.id).checked).map(p=>p.id),active:g('active').checked};
@@ -400,18 +405,24 @@ function editTask(t){
 async function aiPlan(){
   const q=$('#aiq').value.trim(); if(!q) return toast('Type what to plan first');
   const b=$('#aib'); b.disabled=true; b.textContent='Planning…';
-  try{const r=await api('/api/parse',{text:q});preview=r; if(!r.tasks.length&&!r.question) toast('I could not find a task in that.'); renderPreview()}
+  try{const r=await api('/api/parse',{text:q});preview=r; if(!r.tasks.length&&!r.lists.length&&!r.question) toast('I could not find a task in that.'); renderPreview()}
   catch(e){toast(e.message)} b.disabled=false; b.textContent='Plan it';
 }
 function renderPreview(){
   const pv=$('#pv'); if(!pv||!preview) return;
   pv.innerHTML=(preview.note?`<div class="banner">💡 ${esc(preview.note)}</div>`:'')+(preview.question?`<div class="banner">🤔 ${esc(preview.question)}</div>`:'')+
    preview.tasks.map((t,i)=>{const tt={...t,repeat:{type:t.repeatType,date:t.date,days:t.days},active:true};
-    return `<div class="pt" data-i="${i}"><details><summary><b>${ICON[t.category]||''} ${esc(t.title)}</b> <span class="hint">· ${esc(t.time)} ${esc(pname(t.forPerson))}'s time · ${repeatText(tt)} · reminds ${t.notify.map(pname).join(', ')}</span></summary><div style="margin-top:10px">${taskFields(tt)}</div></details></div>`}).join('')+
-   (preview.tasks.length?`<div class="row" style="margin-top:8px"><button class="btn" id="pvok">Add ${preview.tasks.length} task${preview.tasks.length>1?'s':''}</button><button class="btn ghost" id="pvno">Discard</button><span class="hint">Tap a task to change it.</span></div>`:'');
-  pv.querySelectorAll('.pt').forEach(el=>syncRepeat(el)); pv.querySelectorAll('[name=rtype]').forEach(s=>s.onchange=()=>syncRepeat(s.closest('.pt')));
+    return `<div class="pt" data-i="${i}"><details><summary><b>${ICON[t.category]||''} ${esc(t.title)}</b> <span class="hint">· ${timeOf(t)} · ${repeatText(tt)} · reminds ${t.notify.map(pname).join(', ')}</span></summary><div style="margin-top:10px">${taskFields(tt)}</div></details></div>`}).join('')+
+   preview.lists.map((l,i)=>`<div class="pt pl"><b>${l.kind==='grocery'?'🛒':'✅'} ${esc(l.name)}${l.listId?'':' <span class="hint">(new list)</span>'}</b><div class="days" style="gap:6px 14px">${l.items.map((t,j)=>`<label style="gap:6px"><input type="checkbox" checked data-pl="${i}" data-pj="${j}">${esc(t)}</label>`).join('')}</div></div>`).join('')+
+   (preview.tasks.length||preview.lists.length?`<div class="row" style="margin-top:8px"><button class="btn" id="pvok">Add ${[preview.tasks.length&&`${preview.tasks.length} task${preview.tasks.length>1?'s':''}`,preview.lists.length&&(n=>`${n} list item${n>1?'s':''}`)(preview.lists.reduce((n,l)=>n+l.items.length,0))].filter(Boolean).join(' and ')}</button><button class="btn ghost" id="pvno">Discard</button>${preview.tasks.length?'<span class="hint">Tap a task to change it.</span>':''}</div>`:'');
+  pv.querySelectorAll('.pt:not(.pl)').forEach(el=>syncRepeat(el)); pv.querySelectorAll('[name=rtype]').forEach(s=>s.onchange=()=>syncRepeat(s.closest('.pt')));
   if($('#pvno')) $('#pvno').onclick=()=>{preview=null;pv.innerHTML=''};
-  if($('#pvok')) $('#pvok').onclick=async()=>{try{await api('/api/tasks',{tasks:[...pv.querySelectorAll('.pt')].map(el=>readTask(el,{}))});const left=preview.unclear||'';preview=null;$('#aiq').value='';toast('Added ✓');await refresh();if(left&&$('#aiq'))$('#aiq').value=left}catch(e){toast(e.message)}};
+  if($('#pvok')) $('#pvok').onclick=async()=>{const ok=$('#pvok');ok.disabled=true;try{
+   const T=[...pv.querySelectorAll('.pt:not(.pl)')].map(el=>readTask(el,{})), L=preview.lists.map((l,i)=>({...l,items:l.items.filter((_,j)=>pv.querySelector(`[data-pl="${i}"][data-pj="${j}"]`).checked)})).filter(l=>l.items.length);
+   if(T.length){await api('/api/tasks',{tasks:T});preview.tasks=[]}
+   while(L.length){await api('/api/lists',{op:{type:'addItems',...L[0]}});L.shift();preview.lists=L.slice()}
+   if(!T.length) view='lists'; else if(view==='lists') view='today';
+   const left=preview.unclear||'';preview=null;$('#aiq').value='';toast('Added ✓');await refresh();if(left&&$('#aiq'))$('#aiq').value=left}catch(e){toast(e.message);if(preview)renderPreview()}};
 }
 
 if(DEMO) document.title='Family Planner demo';

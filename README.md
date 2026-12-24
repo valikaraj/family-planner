@@ -6,7 +6,7 @@ A small web app for adult children who look after parents in another city or cou
 
 ![Family Planner: one person's day with the parents' local times next to each task](docs/screenshot.png)
 
-- **Type it the way you'd say it:** "Mom's BP tablet every day 8am her time, call Mom Wed and Sun 7pm my time". The planner's own sentence reader (plain rules, no outside AI, nothing leaves the app) turns it into tasks in the right time zones, and you check them before saving. If it isn't sure, it asks.
+- **Type it the way you'd say it:** "Mom's BP tablet every day 8am her time, call Mom Wed and Sun 7pm my time". The planner's own sentence reader (plain rules, no outside AI, nothing leaves the app) turns it into tasks in the right time zones, and you check them before saving. If it isn't sure, it asks. "Add milk and eggs to groceries" goes to a shared list, and anything without a day or time becomes a to-do.
 - **Every person sees their own day** in their own time zone, with the other person's time next to each item ("8:30 PM · 8:00 AM for Mom").
 - **Email reminders** go to whoever needs them, at the right moment or ahead of time (10 min, 1 hour, 1 day).
 - **Notifications on phones and computers**, with a Done button, and a **missed-task alert**: if a tablet isn't checked off within, say, 30 minutes, the family is told.
