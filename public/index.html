@@ -12,7 +12,7 @@
 <link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@500;600;700&family=Nunito:wght@500;600;700;800&display=swap" rel="stylesheet">
 <style>
 :root{--bg:light-dark(#fbf6f1,#1d1a22);--card:light-dark(#fff,#2a2630);--ink:light-dark(#2d2a32,#f3eef5);--mute:light-dark(#8a7f8f,#b3a8b8);--line:light-dark(#f0e6df,#3a3440);--acc:light-dark(#d4695d,#f0a093);--acc2:light-dark(#7cc4bb,#7cc4bb);--soft:light-dark(#fdeee8,#3a2b2e);--ok:light-dark(#3f9a7f,#7fd6b8)}
-*{box-sizing:border-box}
+*{box-sizing:border-box}[hidden]{display:none!important}
 body{margin:0;background:var(--bg);color:var(--ink);font:600 16px/1.5 'Nunito',system-ui,sans-serif}
 h1,h2,h3{font-family:'Fredoka',sans-serif;margin:0;line-height:1.15}
 button,input,select,textarea{font:inherit;color:inherit}
@@ -385,6 +385,18 @@ function renderPeople(){
   if($('#delf')) $('#delf').onsubmit=async e=>{e.preventDefault();if(!confirm('Delete your planner and all its data?'))return;try{await api('/api/account/delete',{confirm:$('#delc').value.trim().toLowerCase()});S=null;login('Your account and all its data were deleted.')}catch(er){toast(er.message)}};
 }
 
+// "Today" is a different date in different places, so it is always worked out in the task's own time zone.
+const clockIn=tz=>{const p=Object.fromEntries(new Intl.DateTimeFormat('en-US',{timeZone:tz,hourCycle:'h23',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'}).formatToParts(new Date()).map(x=>[x.type,x.value]));return{day:`${p.year}-${p.month}-${p.day}`,time:`${p.hour}:${p.minute}`}};
+const taskZone=t=>t.tz||(S.people.find(p=>p.id===t.forPerson)||S.people[0]).tz;
+const nextDay=d=>new Date(Date.parse(d+'T12:00:00Z')+864e5).toISOString().slice(0,10);
+/** Says when a one-time task is, or refuses a time that is already over. */
+function onceNote(t){
+  if(t.repeat.type!=='once') return 'Saved ✓';
+  const now=clockIn(taskZone(t)),{date}=t.repeat;
+  if(date+t.time<now.day+now.time) throw new Error('That time has already passed. Pick a later time or date.');
+  const day=date===now.day?'today':date===nextDay(now.day)?'tomorrow':new Intl.DateTimeFormat('en-US',{timeZone:'UTC',month:'short',day:'numeric'}).format(new Date(date+'T12:00:00Z'));
+  return `Saved ✓ for ${day} at ${nice(t.time)}${t.tz?' '+zoneName(t.tz)+' time':taskZone(t)!==(S.people.find(p=>p.id===who)||{}).tz?', '+pname(t.forPerson)+"'s time":''}`;
+}
 function taskFields(t){
   const P=S.people; const r=t.repeat||{type:'daily'};
   return `<div class="grid">
@@ -393,7 +405,7 @@ function taskFields(t){
    <label class="f">Time<input name="time" type="time" value="${esc(t.time||'08:00')}" required></label>
    <label class="f">Time zone<select name="tz"><option value="">Same as the person</option>${tzOptions(t.tz||'')}</select></label>
    <label class="f">Repeat<select name="rtype">${[['daily','Every day'],['weekly','Some weekdays'],['once','One time']].map(([v,l])=>`<option value="${v}" ${r.type===v?'selected':''}>${l}</option>`).join('')}</select></label>
-   <label class="f rdate">Date<input name="date" type="date" value="${esc(r.date||new Date().toISOString().slice(0,10))}"></label>
+   <label class="f rdate">Date<input name="date" type="date" value="${esc(r.date||clockIn(taskZone(t)).day)}"></label>
    <div class="f rdays" style="grid-column:1/-1"><span class="hint">Weekdays</span><div class="days">${DAYN.map((d,i)=>`<label><input type="checkbox" name="d${i}" ${(r.days||[]).includes(i)?'checked':''}>${d}</label>`).join('')}</div></div>
    <label class="f">Remind<select name="remindBefore">${[[0,'At the time'],[5,'5 min before'],[10,'10 min before'],[15,'15 min before'],[30,'30 min before'],[60,'1 hour before'],[120,'2 hours before'],[1440,'1 day before']].map(([v,l])=>`<option value="${v}" ${+(t.remindBefore||0)===v?'selected':''}>${l}</option>`).join('')}</select></label>
    <label class="f">Alert family if not done<select name="alertAfter">${[[0,'Off'],[15,'After 15 min'],[30,'After 30 min'],[60,'After 1 hour'],[120,'After 2 hours']].map(([v,l])=>`<option value="${v}" ${+(t.alertAfter||0)===v?'selected':''}>${l}</option>`).join('')}</select></label>
@@ -416,8 +428,10 @@ function editTask(t){
    <div class="row" style="margin-top:16px;justify-content:flex-end"><button type="button" class="btn ghost" id="tc">Cancel</button><button class="btn" value="ok">Save</button></div></form>`;
   syncRepeat(d); d.querySelector('[name=rtype]').onchange=()=>syncRepeat(d);
   if(!t.id) d.querySelector('[name=category]').onchange=e=>{const a=d.querySelector('[name=alertAfter]');if(e.target.value==='medicine'&&a.value==='0')a.value='30'};
+  const f=n=>d.querySelector(`[name=${n}]`), sameDay=()=>{if(!t.repeat&&!f('date').dataset.set)f('date').value=clockIn(taskZone({tz:f('tz').value,forPerson:f('forPerson').value})).day};
+  f('forPerson').onchange=f('tz').onchange=sameDay; f('date').onchange=()=>{f('date').dataset.set='1'};
   $('#tc').onclick=()=>d.close();
-  $('#tf').onsubmit=async e=>{e.preventDefault();try{await api('/api/tasks',{task:readTask(d,{id:t.id})});d.close();toast('Saved ✓');refresh()}catch(er){toast(er.message)}};
+  $('#tf').onsubmit=async e=>{e.preventDefault();try{const task=readTask(d,{id:t.id}),note=t.id&&!task.active?'Saved ✓':onceNote(task);await api('/api/tasks',{task});d.close();toast(note);refresh()}catch(er){toast(er.message)}};
   d.showModal();
 }
 
