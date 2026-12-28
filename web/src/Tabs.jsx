@@ -3,27 +3,6 @@ import { api } from "./api.js";
 import { iconOf, isOver, listIcon, personName, repeatText, span, timeOf } from "./format.js";
 import { usePlanner } from "./ui.jsx";
 
-export function Today() {
-  const { S, setS, who, toast } = usePlanner();
-  const mine = S.agenda.find(a => a.person === who);
-  if (!mine) return null;
-  const mark = async (it, done) => {
-    const show = v => setS(s => ({ ...s, agenda: s.agenda.map(a => ({ ...a, days: a.days.map(d => ({ ...d, items: d.items.map(x => (x.taskId === it.taskId && x.ymd === it.ymd ? { ...x, done: v } : x)) })) })) }));
-    show(done);
-    try { await api("/api/done", { taskId: it.taskId, ymd: it.ymd, done }); toast(done ? "Nice, marked done ✓" : "Unmarked"); } catch (e) { show(!done); toast(e.message); }
-  };
-  return <div className="card">{mine.days.map((d, i) => <div className="day" key={d.label}>
-    <h3>{["Today · ", "Tomorrow · "][i]}{d.label}</h3>
-    {d.items.map(it => <div key={it.taskId + it.ymd} className={`item ${it.done ? "done" : ""} ${new Date(it.at) < Date.now() ? "past" : ""}`}>
-      <input type="checkbox" checked={!!it.done} onChange={e => mark(it, e.target.checked)} aria-label={`Mark ${it.title} done`} />
-      <div className="t">{it.time}</div>
-      <div><div className="ti">{iconOf(it)} {it.title}</div>
-        <div className="sub">{[...it.otherTimes.map(o => `${o.time} ${o.zone ? "" : "for "}${o.name}`), it.details, it.notes].filter(Boolean).join(" · ")}</div></div>
-    </div>)}
-    {!d.items.length && <div className="empty">Nothing planned.</div>}
-  </div>)}</div>;
-}
-
 export function Lists() {
   const { S, setS, toast } = usePlanner();
   const change = async op => {

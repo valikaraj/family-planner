@@ -466,7 +466,7 @@ export default {
         const subs = await env.DB.prepare("SELECT person_id, COUNT(*) AS n FROM push_subs WHERE family_id = ? GROUP BY person_id").bind(s.familyId).all<{ person_id: string; n: number }>();
         return json({
           devices: Object.fromEntries(subs.results.map(r => [r.person_id, r.n])),   // how many phones or computers each person gets notifications on
-          people: d.people.map(publicPerson), tasks: d.tasks, agenda: agendaView(d, now), lists: d.lists ?? starterLists(), learned: d.learned ?? [],
+          people: d.people.map(publicPerson), tasks: d.tasks, agenda: agendaView(d, now), done: d.done, lists: d.lists ?? starterLists(), learned: d.learned ?? [],
           account: { family: s.handle },
           features: { email: !!(env.BREVO_API_KEY && env.SENDER_EMAIL), pushKey: env.VAPID_PRIVATE_KEY ? env.VAPID_PUBLIC_KEY ?? "" : "" },
         });

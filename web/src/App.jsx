@@ -4,7 +4,7 @@ import { AppointmentDialog, Appointments } from "./Appointments.jsx";
 import Calendar from "./Calendar.jsx";
 import People from "./People.jsx";
 import PlanBox from "./PlanBox.jsx";
-import { Lists, Tasks, Today } from "./Tabs.jsx";
+import { Lists, Tasks } from "./Tabs.jsx";
 import { TaskDialog } from "./TaskForm.jsx";
 import { isAppointment } from "../../src/schedule.ts";
 import { api, onLoggedOut } from "./api.js";
@@ -13,7 +13,7 @@ import { IOS, PUSH_OK, firstOwner, installNow, ownerUnknown, pushStart, pushStop
 import { GetAppButton, GetAppDialog, Planner, WhoDialog, canGetApp } from "./ui.jsx";
 
 const PATH = location.pathname.replace(/\/$/, "");
-const TABS = [["today", "Today & week"], ["calendar", "Calendar"], ["appointments", "Appointments"], ["lists", "Lists"], ["tasks", "All tasks"], ["people", "People"]];
+const TABS = [["today", "Today"], ["appointments", "Appointments"], ["lists", "Lists"], ["tasks", "All tasks"], ["people", "People"]];
 
 export default function App() {
   // page: "loading", "app", "login", "offline", or one opened from an email link
@@ -93,9 +93,8 @@ export default function App() {
       {S.people.length > 0 && <PlanBox plan={plan} setPlan={setPlan} />}
       <div className="tabs" role="tablist">{TABS.map(([k, label]) => <button key={k} className="tab" role="tab" aria-selected={view === k} onClick={() => setView(k)}>{label}</button>)}</div>
       <section id="main">
-        {view === "today" && <Today />}{view === "lists" && <Lists />}
+        {view === "today" && <Calendar onEdit={edit} />}{view === "lists" && <Lists />}
         {view === "tasks" && <Tasks onEdit={edit} />}
-        {view === "calendar" && <Calendar onEdit={edit} />}
         {view === "appointments" && <Appointments onEdit={edit} onFollowUp={from => setDialog({ kind: "appt", from })} />}
         {view === "people" && <People addOne={addOne} onAdded={() => setAddOne(false)} onDeleted={() => toLogin("Your account and all its data were deleted.")} />}
       </section>

@@ -21,7 +21,7 @@ function Device() {
   if (S.people.length < 2) return null;
   const pick = async e => { try { await setOwner(e.target.value); toast("Saved ✓"); await refresh(); } catch (er) { toast(er.message); } };
   return <div className="card"><h2 className="s">👤 This device belongs to</h2>
-    <p className="hint">“Today & week” shows this person's day, in their local time.</p>
+    <p className="hint">“Today” shows this person's tasks, in their local time.</p>
     <select id="devwho" className="fld" aria-label="This device belongs to" value={who} onChange={pick}><Options of={S.people.map(p => [p.id, p.name])} /></select></div>;
 }
 
