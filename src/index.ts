@@ -1,8 +1,8 @@
 // Family Planner: a Cloudflare Worker that serves the planner, keeps every family's planner in D1,
 // signs people in with one-time email links, and every minute emails the reminders and morning plans that are due.
 import {
-  type Data, type Person, type Task, type Occurrence, type Repeat,
-  addDays, agendaFor, agendaForAll, alertPeople, dueReminders, missedTasks, whenFor, zoneName, emptyData, fmtDay, fmtTime, validTz, zoned,
+  type Data, type Person, type Task, type Occurrence, type Repeat, type Course,
+  addDays, agendaFor, agendaForAll, agendaItem, alertPeople, apptLine, dueReminders, missedTasks, realDate, whenFor, emptyData, fmtDay, fmtTime, validTz, zoned,
 } from "./schedule.ts";
 import { applyListOp, cleanLists, starterLists } from "./lists.ts";
 import { httpsRedirect, secure } from "./security.ts";
@@ -150,6 +150,14 @@ function cleanTask(t: any, people: Person[]): Task | string {
   if (r.type === "once") { if (!/^\d{4}-\d{2}-\d{2}$/.test(r.date)) return "Pick a date."; repeat = { type: "once", date: r.date }; }
   else if (r.type === "weekly") { const days = [...new Set((r.days || []).filter((d: any) => Number.isInteger(d) && d >= 0 && d <= 6))] as number[]; if (!days.length) return "Pick at least one weekday."; repeat = { type: "weekly", days }; }
   else repeat = { type: "daily" };
+  if (repeat.type !== "once") {
+    const c: Course = {};
+    for (const k of ["from", "until"] as const) if (r[k]) { if (!realDate(r[k])) return "That start or end date does not exist."; c[k] = r[k]; }
+    if (c.from && c.until && c.until < c.from) return "The end date is before the start date.";
+    repeat = { ...repeat, ...c };
+  }
+  const line = (v: unknown, n: number) => String(v || "").replace(/\s+/g, " ").trim().slice(0, n);
+  const also = Math.max(0, Math.min(10080, Math.round(Number(t?.remindAlso) || 0)));
   const cats = ["medicine", "doctor", "call", "bills", "errand", "health", "other"];
   return {
     id: typeof t?.id === "string" && /^[a-z0-9-]{1,40}$/.test(t.id) ? t.id : uid(),
@@ -159,6 +167,8 @@ function cleanTask(t: any, people: Person[]): Task | string {
     notify: [...new Set((t?.notify || []).filter((id: string) => ids.has(id)))] as string[],
     category: cats.includes(t?.category) ? t.category : "other",
     active: t?.active !== false,
+    ...(also ? { remindAlso: also } : {}),
+    ...(t?.appt && typeof t.appt === "object" ? { appt: { with: line(t.appt.with, 80), place: line(t.appt.place, 160), phone: line(t.appt.phone, 30).replace(/[^\d+()\-. ]/g, ""), after: String(t.appt.after || "").slice(0, 600) } } : {}),
     alertAfter: [15, 30, 60, 120].includes(Number(t?.alertAfter)) ? Number(t.alertAfter) : 0,
   };
 }
@@ -176,15 +186,7 @@ function agendaView(d: Data, now: Date, days = 7) {
         const ymd = addDays(todayLocal, i);
         return {
           ymd, label: fmtDay(ymd),
-          items: (all.get(p.id)!.get(ymd) ?? []).map(o => ({
-            taskId: o.task.id, ymd: o.ymd, title: o.task.title, category: o.task.category, notes: o.task.notes,
-            time: fmtTime(o.at, p.tz), at: o.at.toISOString(),
-            otherTimes: [
-              ...(o.task.tz && o.task.tz !== p.tz ? [{ name: `${zoneName(o.task.tz)} time`, time: fmtTime(o.at, o.task.tz), zone: true }] : []),
-              ...d.people.filter(q => q.tz !== p.tz).map(q => ({ name: q.name, time: fmtTime(o.at, q.tz), zone: false })),
-            ],
-            done: !!d.done[`${o.task.id}|${o.ymd}`],
-          })),
+          items: (all.get(p.id)!.get(ymd) ?? []).map(o => agendaItem(d, p, o)),
         };
       }),
     };
@@ -202,13 +204,14 @@ async function sendLimited(env: Env, fid: string, fn: () => Promise<void>) {
   await fn();
 }
 
-async function sendReminder(env: Env, origin: string, fid: string, d: Data, o: Occurrence, to: Person) {
-  const when = whenFor(o, to, d.people);
-  const lead = o.task.remindBefore ? `in ${o.task.remindBefore >= 60 ? Math.round(o.task.remindBefore / 60) + " hour(s)" : o.task.remindBefore + " min"}` : "now";
-  const subject = `${ICON[o.task.category] || ""} ${o.task.title} · ${lead === "now" ? "now" : fmtTime(o.at, to.tz)}`.trim();
+async function sendReminder(env: Env, origin: string, fid: string, d: Data, o: Occurrence, to: Person, now: Date) {
+  const when = whenFor(o, to, d.people, now), mins = Math.round((o.at.getTime() - o.remindAt.getTime()) / 60000);
+  const some = (n: number, unit: string) => `in ${n} ${unit}${n === 1 ? "" : "s"}`, extra = [apptLine(o.task), o.task.notes].filter(Boolean).join(" · ");
+  const lead = !mins ? "now" : mins < 60 ? `in ${mins} min` : mins < 1440 ? some(Math.round(mins / 60), "hour") : some(Math.round(mins / 1440), "day");
+  const subject = `${ICON[o.task.category] || ""} ${o.task.title} · ${lead === "now" ? "now" : when}`.trim();
   const body = `<p style="font-size:16px;margin:0 0 8px">${esc(o.task.title)} is ${lead === "now" ? "due <b>now</b>" : `coming up <b>${esc(lead)}</b>`}.</p>
-<p style="margin:0;color:#5d5562">When: <b>${esc(when)}</b></p>${o.task.notes ? `<p style="margin:10px 0 0;color:#5d5562">${esc(o.task.notes)}</p>` : ""}`;
-  await sendLimited(env, fid, () => sendMail(env, to, subject, layout(o.task.title, body, origin, linkFor(origin, "unsubscribe", fid, to)), `${o.task.title}: ${when}. ${o.task.notes}\n\nStop these emails: ${linkFor(origin, "unsubscribe", fid, to)}`));
+<p style="margin:0;color:#5d5562">When: <b>${esc(when)}</b></p>${extra ? `<p style="margin:10px 0 0;color:#5d5562">${esc(extra)}</p>` : ""}`;
+  await sendLimited(env, fid, () => sendMail(env, to, subject, layout(o.task.title, body, origin, linkFor(origin, "unsubscribe", fid, to)), `${o.task.title}: ${when}. ${extra}\n\nStop these emails: ${linkFor(origin, "unsubscribe", fid, to)}`));
 }
 
 async function sendMorning(env: Env, origin: string, fid: string, d: Data, p: Person, ymd: string) {
@@ -216,7 +219,7 @@ async function sendMorning(env: Env, origin: string, fid: string, d: Data, p: Pe
   const lines = items.map(o => `${fmtTime(o.at, p.tz)} ${o.task.title}`);
   const note = morningHello(items.length, items[0] && fmtTime(items[0].at, p.tz), items[0]?.task.title);
   const body = `<p style="margin:0 0 14px;font-size:15px;line-height:1.5">${esc(note)}</p>` +
-    items.map(o => row(fmtTime(o.at, p.tz), `${ICON[o.task.category] || ""} ${o.task.title}`, o.task.notes)).join("");
+    items.map(o => row(fmtTime(o.at, p.tz), `${ICON[o.task.category] || ""} ${o.task.title}`, [apptLine(o.task), o.task.notes].filter(Boolean).join(" · "))).join("");
   await sendLimited(env, fid, () => sendMail(env, p, `☀️ ${p.name}'s plan for ${fmtDay(ymd)}`, layout(`Good morning, ${p.name}!`, body, origin, linkFor(origin, "unsubscribe", fid, p)), [note, ...lines, "", "Stop these emails: " + linkFor(origin, "unsubscribe", fid, p)].join("\n")));
 }
 
@@ -265,16 +268,16 @@ async function runSchedule(env: Env, now: Date) {
       if (d.done[`${o.task.id}|${o.ymd}`]) continue;
       for (const pid of o.task.notify) {
         const to = d.people.find(p => p.id === pid); if (!to) continue;
-        const pkey = `p:${f.id}:${o.task.id}:${o.ymd}:${pid}`;
+        const which = o.second ? ":2" : "", pkey = `p:${f.id}:${o.task.id}:${o.ymd}:${pid}${which}`;
         if (await once(env, pkey)) {
-          const when = whenFor(o, to, d.people);
-          const r = await pushTo(env, f.id, pid, { title: `${ICON[o.task.category] || ""} ${o.task.title}`.trim(), body: [when, o.task.notes].filter(Boolean).join(" · "), tag: `r:${o.task.id}:${o.ymd}`, done: { taskId: o.task.id, ymd: o.ymd } });
+          const when = whenFor(o, to, d.people, now);
+          const r = await pushTo(env, f.id, pid, { title: `${ICON[o.task.category] || ""} ${o.task.title}`.trim(), body: [when, apptLine(o.task), o.task.notes].filter(Boolean).join(" · "), tag: `r:${o.task.id}:${o.ymd}`, done: { taskId: o.task.id, ymd: o.ymd } });
           if (r.sent) sent.push(pkey); else if (r.failed) await forget(env, pkey);      // try again next minute
         }
         if (!canEmail(to)) continue;
-        const key = `r:${f.id}:${o.task.id}:${o.ymd}:${pid}`;
+        const key = `r:${f.id}:${o.task.id}:${o.ymd}:${pid}${which}`;
         if (!(await once(env, key))) continue;
-        try { await sendReminder(env, ORIGIN, f.id, d, o, to); sent.push(key); }
+        try { await sendReminder(env, ORIGIN, f.id, d, o, to, now); sent.push(key); }
         catch (e) { console.error("reminder failed", key, e); await env.DB.prepare("DELETE FROM sent WHERE key = ?").bind(key).run(); }
       }
     }

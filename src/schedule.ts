@@ -20,8 +20,13 @@ export interface Person {
 
 export type Repeat =
   | { type: "once"; date: string }          // YYYY-MM-DD in the task's time zone
-  | { type: "daily" }
-  | { type: "weekly"; days: number[] };     // 0 = Sunday ... 6 = Saturday
+  | ({ type: "daily" } & Course)
+  | ({ type: "weekly"; days: number[] } & Course);     // 0 = Sunday ... 6 = Saturday
+/** First and last day of something that repeats only for a while. Missing = no limit. */
+export interface Course { from?: string; until?: string; }
+
+/** Extra details that make a task an appointment. */
+export interface Appointment { with: string; place: string; phone: string; after: string; }   // after: what was said at the visit
 
 export interface Task {
   id: string;
@@ -35,6 +40,8 @@ export interface Task {
   notify: string[];      // person ids who get the reminder email
   category: Category;
   active: boolean;
+  remindAlso?: number;   // minutes before the time for a second reminder (0 or missing = none)
+  appt?: Appointment;
   alertAfter?: number;   // minutes after the time to alert the family if it is not checked off (0 or missing = off)
 }
 
@@ -53,6 +60,7 @@ export interface Occurrence {
   ymd: string;           // date in the task's own time zone
   at: Date;              // the task time, as an instant
   remindAt: Date;
+  second?: true;         // this is the extra reminder (remindAlso)
 }
 
 const pad = (n: number) => String(n).padStart(2, "0");
@@ -100,12 +108,26 @@ export function addDays(ymd: string, n: number): string {
   return `${t.getUTCFullYear()}-${pad(t.getUTCMonth() + 1)}-${pad(t.getUTCDate())}`;
 }
 
+/** The last day of a course of `n` days, weeks or months that starts on `from`. */
+export function courseEnd(from: string, n: number, unit: "day" | "week" | "month"): string {
+  if (unit !== "month") return addDays(from, n * (unit === "week" ? 7 : 1) - 1);
+  const [y, m, d] = from.split("-").map(Number), last = new Date(Date.UTC(y, m - 1 + n + 1, 0));   // last day of the month it ends in
+  if (d > last.getUTCDate()) return last.toISOString().slice(0, 10);
+  return addDays(`${last.toISOString().slice(0, 8)}${pad(d)}`, -1);
+}
+export const realDate = (s: unknown): s is string => typeof s === "string" && /^20\d\d-\d\d-\d\d$/.test(s) && addDays(s, 0) === s;
+
+export const isAppointment = (t: Task) => !!t.appt || (t.category === "doctor" && t.repeat.type === "once");
+/** "with Dr Rao · 📍 City Hospital · 📞 98480 12345" */
+export const apptLine = (t: Task) => t.appt ? [t.appt.with && `with ${t.appt.with}`, t.appt.place && `📍 ${t.appt.place}`, t.appt.phone && `📞 ${t.appt.phone}`].filter(Boolean).join(" · ") : "";
+
 const weekdayOf = (ymd: string) => { const [y, m, d] = ymd.split("-").map(Number); return new Date(Date.UTC(y, m - 1, d)).getUTCDay(); };
 
 export function occursOn(task: Task, ymd: string): boolean {
   if (!task.active) return false;
   const r = task.repeat;
   if (r.type === "once") return r.date === ymd;
+  if ((r.from && ymd < r.from) || (r.until && ymd > r.until)) return false;
   if (r.type === "daily") return true;
   return r.days.includes(weekdayOf(ymd));
 }
@@ -115,9 +137,11 @@ export function tzOf(task: Task, people: Person[]): string {
 }
 /** "India", "New York", "London" ... */
 export const zoneName = (tz: string) => /^Asia\/(Kolkata|Calcutta)$/.test(tz) ? "India" : tz.split("/").pop()!.replace(/_/g, " ");
-/** The time as `to` sees it, plus the task's own time when that is different. */
-export function whenFor(o: Occurrence, to: Person, people: Person[]): string {
-  const tz = tzOf(o.task, people), mine = fmtTime(o.at, to.tz);
+/** The time as `to` sees it, plus the task's own time when that is different. With `now`, also the day if it is not today. */
+export function whenFor(o: Occurrence, to: Person, people: Person[], now?: Date): string {
+  let day = "";
+  if (now) { const on = zoned(o.at, to.tz).ymd, today = zoned(now, to.tz).ymd; if (on !== today) day = on === addDays(today, 1) ? "Tomorrow, " : `${fmtDay(on)}, `; }
+  const tz = tzOf(o.task, people), mine = day + fmtTime(o.at, to.tz);
   if (tz === to.tz) return mine;
   return `${mine} your time (${fmtTime(o.at, tz)} ${o.task.tz ? `${zoneName(tz)} time` : `for ${people.find(p => p.id === o.task.forPerson)?.name ?? "them"}`})`;
 }
@@ -143,8 +167,9 @@ export function occurrencesBetween(data: Data, from: Date, to: Date): Occurrence
 
 /** Reminders whose send time is in (now - windowMs, now]. The caller removes ones already sent. */
 export function dueReminders(data: Data, now: Date, windowMs: number): Occurrence[] {
-  const maxBefore = Math.max(0, ...data.tasks.map(t => t.remindBefore)) * 60000;
+  const maxBefore = Math.max(0, ...data.tasks.map(t => Math.max(t.remindBefore, t.remindAlso || 0))) * 60000;
   return occurrencesBetween(data, new Date(now.getTime() - windowMs), new Date(now.getTime() + maxBefore + 60000))
+    .flatMap(o => { const also = o.task.remindAlso; return also && also !== o.task.remindBefore ? [o, { ...o, remindAt: new Date(o.at.getTime() - also * 60000), second: true as const }] : [o]; })
     .filter(o => o.remindAt.getTime() <= now.getTime() && o.remindAt.getTime() > now.getTime() - windowMs);
 }
 
@@ -186,6 +211,19 @@ export function agendaForAll(data: Data, now: Date, days: number): Map<string, M
     });
     return [p.id, mine];
   }));
+}
+
+/** One line of someone's day, as the page shows it. */
+export function agendaItem(d: Data, p: Person, o: Occurrence) {
+  return {
+    taskId: o.task.id, ymd: o.ymd, title: o.task.title, category: o.task.category, notes: o.task.notes, appt: !!o.task.appt, details: apptLine(o.task),
+    time: fmtTime(o.at, p.tz), at: o.at.toISOString(),
+    otherTimes: [
+      ...(o.task.tz && o.task.tz !== p.tz ? [{ name: `${zoneName(o.task.tz)} time`, time: fmtTime(o.at, o.task.tz), zone: true }] : []),
+      ...d.people.filter(q => q.tz !== p.tz).map(q => ({ name: q.name, time: fmtTime(o.at, q.tz), zone: false })),
+    ],
+    done: !!d.done[`${o.task.id}|${o.ymd}`],
+  };
 }
 
 export function fmtTime(at: Date, tz: string): string {

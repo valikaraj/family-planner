@@ -29,7 +29,7 @@ A small web app for adult children who look after parents in another city or cou
 | `src/spell.ts`, `src/learn.ts` | Spelling help and the family's own memory, with tests |
 | `src/push.ts` | Web Push written from scratch on WebCrypto (RFC 8291 encryption, VAPID), checked against the RFC's example |
 | `src/email.ts` | Brevo transactional email API (free tier, 300 emails/day) |
-| `public/index.html` | The planner page: plain HTML/CSS/JS, mobile friendly, light and dark mode |
+| `web/` | The planner screens in React (Vite): today, calendar, appointments, lists, tasks and people. Built into one page in `web/dist` |
 
 ### Accounts, privacy and abuse protection
 

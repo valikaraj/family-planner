@@ -5,8 +5,9 @@
   "description": "Daily planner for supporting parents who live far away: time-zone aware tasks, plain-sentence task entry, notifications, missed-task alerts, email reminders and a morning plan.",
   "type": "module",
   "scripts": {
-    "dev": "wrangler dev --test-scheduled",
-    "deploy": "wrangler deploy",
+    "build": "npm --prefix web ci && npm --prefix web run build",
+    "dev": "npm run build && wrangler dev --test-scheduled",
+    "deploy": "npm run build && wrangler deploy",
     "typecheck": "tsc --noEmit",
     "test": "node --experimental-strip-types test/schedule.test.ts && node --experimental-strip-types test/lists.test.ts && node --experimental-strip-types test/people.test.ts && node --experimental-strip-types test/security.test.ts && node --experimental-strip-types test/parse.test.ts && node --experimental-strip-types test/push.test.ts && node --experimental-strip-types test/learn.test.ts"
   },

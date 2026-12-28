@@ -81,3 +81,19 @@ console.log(`\n${n} tests passed`);
   }
   console.log(`ok - fast agenda matches the simple one (${n} days checked)`);
 }
+
+{ // courses, second reminders and appointments
+  const { courseEnd, occursOn, realDate, isAppointment, agendaItem } = await import("../src/schedule.ts");
+  for (const [a, n, u, want] of [["2026-12-28", 2, "week", "2027-01-10"], ["2026-12-28", 1, "month", "2027-01-27"], ["2027-01-31", 1, "month", "2027-02-28"], ["2027-01-30", 1, "month", "2027-02-28"], ["2027-01-01", 1, "month", "2027-01-31"], ["2028-01-31", 1, "month", "2028-02-29"], ["2027-03-15", 3, "month", "2027-06-14"], ["2026-12-28", 1, "day", "2026-12-28"]] as const) assert.equal(courseEnd(a, n, u), want, a + n + u);
+  assert.ok(realDate("2028-02-29") && !realDate("2027-02-29") && !realDate("x"));
+  const me = { id: "me", name: "Me", email: "", tz: "America/Chicago", relation: "me" as const, summaryHour: 7 };
+  const task = (x: object) => ({ id: "t", title: "T", notes: "", forPerson: "me", time: "15:00", repeat: { type: "daily" as const }, remindBefore: 60, notify: ["me"], category: "doctor" as const, active: true, ...x }) as any;
+  const c = task({ repeat: { type: "weekly", days: [1, 2, 3, 4, 5], from: "2026-12-29", until: "2027-01-04" } });
+  assert.deepEqual(Array.from({ length: 12 }, (_, i) => addDays("2026-12-26", i)).filter(d => occursOn(c, d)), ["2026-12-29", "2026-12-30", "2026-12-31", "2027-01-01", "2027-01-04"]);
+  const visit = task({ repeat: { type: "once", date: "2026-12-30" }, remindAlso: 1440, appt: { with: "Dr Rao", place: "City Hospital", phone: "", after: "" } });
+  const d = { people: [me], tasks: [visit], done: {} }, at = (iso: string) => dueReminders(d, new Date(iso), 180000).map(o => [!!o.second, wf(o, me, [me], new Date(iso))]);
+  assert.deepEqual(at("2026-12-29T21:00:30Z"), [[true, "Tomorrow, 3:00 PM"]]); assert.deepEqual(at("2026-12-30T20:00:30Z"), [[false, "3:00 PM"]]); assert.deepEqual(at("2026-12-30T10:00:00Z"), []);
+  assert.ok(isAppointment(visit) && isAppointment(task({ repeat: { type: "once", date: "2026-12-30" } })) && !isAppointment(task({})));
+  assert.equal(agendaItem(d, me, occ(d, new Date("2026-12-30T00:00:00Z"), new Date("2026-12-31T00:00:00Z"))[0]).details, "with Dr Rao · 📍 City Hospital");
+  console.log("ok - courses, second reminders and appointments");
+}

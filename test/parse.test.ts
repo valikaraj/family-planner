@@ -57,7 +57,27 @@ assert.match(run("Mom's BP tablet every day 8am her time", [fam[0]]).question, /
 const mix = run("Call Amma every Sunday 7pm. Amma BP tablet.");
 assert.equal(mix.tasks.length, 1); assert.equal(mix.unclear, "Amma BP tablet");
 assert.match(run("Amma BP tablet every morning").note, /8:00 AM/);
-assert.match(run("Amma's tablet at 8am for 5 days").note, /not stop by itself after 5 days/);
+{ // things that repeat only for a while. It is Fri 1:30 AM in India, Thu 2 PM in Chicago
+  const span = (t: string) => run(t).tasks.map(x => [x.title, x.repeatType, x.date, x.days.join(""), x.from, x.until].join("|"));
+  const c: [string, string][] = [
+    ["Amma's tablet at 8am for 5 days", "Amma: Tablet|daily|||2026-12-25|2026-12-29"],
+    ["Amma antibiotic tablet 8am her time for a week", "Amma: Antibiotic tablet|daily|||2026-12-25|2026-12-31"],
+    ["water plants 6pm for 2 weeks", "Water plants|daily|||2026-12-24|2027-01-06"],
+    ["water plants 1pm for 2 weeks", "Water plants|daily|||2026-12-25|2027-01-07"],              // 1 PM is over today
+    ["yoga every Monday 7am only for a month", "Yoga|weekly||1|2026-12-25|2027-01-24"],
+    ["water plants 6pm until 15 Jan", "Water plants|daily|||2026-12-24|2027-01-15"],
+    ["water plants 6pm every day till January 3rd", "Water plants|daily|||2026-12-24|2027-01-03"],
+    ["water plants 6pm for this month", "Water plants|daily|||2026-12-24|2026-12-31"],
+    ["Amma eye drops 9am her time from tomorrow for 3 days", "Amma: Eye drops|daily|||2026-12-26|2026-12-28"],
+    ["book hotel for 3 days tomorrow 5pm", "Book hotel for 3 days|once|2026-12-25|||"],
+    ["water plants 6pm every day", "Water plants|daily||||"],
+  ];
+  for (const [t, want] of c) assert.deepEqual(span(t), [want], t + " -> " + JSON.stringify([span(t), run(t).question]));
+  assert.match(run("water plants 6pm for a few weeks").question, /How many weeks/);
+  assert.match(run("water plants 6pm until 31 Feb").question, /does not exist/);
+  assert.deepEqual(run("Dentist 5 Jan 4pm").tasks.map(x => [x.remindBefore, x.remindAlso]), [[60, 1440]]);
+  console.log("ok - for 2 weeks, for a month, until a date");
+}
 const two = run("call Amma every day 7am and Nanna every day 8am"); assert.equal(two.tasks.length, 1); assert.match(two.question, /What should I/);
 assert.equal(brief("లక్ష్మి BP tablet 8am daily", [fam[0], P("l", "లక్ష్మి", "Asia/Kolkata", "parent")])[0].split(" | ")[1], "l");
 console.log("ok - who is told, early reminders, half-clear notes, Telugu names");

@@ -3,12 +3,13 @@
 import { learnKey, type Learned } from "./learn.ts";
 import { fixSpelling } from "./spell.ts";
 import { starterLists, type FamilyList, type ListKind } from "./lists.ts";
-import { addDays, localToUtc, zoned, type Category, type Person } from "./schedule.ts";
+import { addDays, courseEnd, localToUtc, realDate, zoned, type Category, type Person } from "./schedule.ts";
 
 export interface ParsedTask {
   title: string; notes: string; forPerson: string; time: string; tz: string;
   repeatType: "once" | "daily" | "weekly"; date: string; days: number[];
-  remindBefore: number; alertAfter: number; notify: string[]; category: Category;
+  from: string; until: string;   // first and last day when it repeats only for a while
+  remindBefore: number; remindAlso: number; alertAfter: number; notify: string[]; category: Category;
   confirm: boolean;      // the time comes from memory and it is a medicine: a person must say yes
 }
 /** Things to put on a shared list. An empty listId means the list has to be made first. */
@@ -134,6 +135,8 @@ function to24(h: number, mi: number, ap: string | undefined, part: string | unde
   return null;                                            // morning or evening? ask
 }
 
+const COUNT: Record<string, number> = { a: 1, an: 1, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10 };
+
 export function parseText(text: string, people: Person[], now: Date, lists: FamilyList[] = starterLists(), learned: Learned[] = []): Parsed {
   const nick = learned.filter(l => l.kind === "name");
   const spelled = fixSpelling(text, [...people.map(p => p.name), ...nick.map(l => l.key), ...lists.map(l => l.name), "mom", "amma", "father", "mother", "daddy"]);
@@ -206,7 +209,12 @@ export function parseText(text: string, people: Person[], now: Date, lists: Fami
     const odd = word("every\\s+(?:other|second|alternate|\\d+)\\s+\\S+|(?:every|each)\\s+(?:month|year|hour)|monthly|yearly|hourly|alternate\\s+days?|(?:three|four|3|4)\\s+times\\s+(?:a|per)\\s+day|thrice").exec(s);
     if (odd) { ask(`I can only repeat daily or on weekdays, not “${odd[0]}”. For several times a day, write each time, like “8am, 2pm and 8pm”.`); continue; }
 
-    const course = cut(word("for\\s+(?:\\d+|a|one|two|three|four|five|six|seven|ten)\\s+(?:days?|weeks?|months?)"));
+    // "for 2 weeks", "for this month", "until 15 Jan"
+    const some = word("for\\s+(?:the\\s+next\\s+)?(?:a\\s+)?(?:few|couple(?:\\s+of)?|some|several)\\s+(days|weeks|months)").exec(s);
+    if (some) { ask(`How many ${some[1].toLowerCase()} for “${raw}”? Write a number, like “for 3 ${some[1].toLowerCase()}”.`); continue; }
+    const course = cut(word("(?:(?:only|just)\\s+)?for\\s+(?:the\\s+)?(?:next\\s+)?(\\d{1,3}|an?|one|two|three|four|five|six|seven|eight|nine|ten)\\s+(day|week|month)s?(?:\\s+only)?"));
+    const thisMonth = cut(word("(?:(?:only|just)\\s+)?for\\s+(?:the\\s+rest\\s+of\\s+)?this\\s+month(?:\\s+only)?"));
+    const lastDay = cut(word(`(?:until|till|upto|up\\s+to)\\s+(?:the\\s+)?(?:(\\d{1,2})(?:st|nd|rd|th)?\\s+(?:of\\s+)?(${ANYMONTH})|(${ANYMONTH})\\s+(\\d{1,2})(?:st|nd|rd|th)?)(?:,?\\s+(20\\d\\d))?`));
     // times
     const partM = PART.exec(s), part = partM?.[1].toLowerCase();
     const times: string[] = []; let vague = "";
@@ -267,6 +275,18 @@ export function parseText(text: string, people: Person[], now: Date, lists: Fami
       }
     }
     if (!repeatType && nightly) repeatType = "daily";
+    let from = "", end = "";
+    const limited = !!(course || thisMonth || lastDay);
+    if (limited && !repeatType) repeatType = "daily";
+    else if (limited && repeatType === "once" && (lastDay || thisMonth || ["medicine", "health"].includes(cat))) { repeatType = "daily"; from = date; date = ""; }   // "from tomorrow for 5 days"
+    else if (course && repeatType === "once") s += course[0];                       // "book a hotel for 3 days": part of the task
+    if (thisMonth) end = courseEnd(`${local.ymd.slice(0, 8)}01`, 1, "month");
+    if (lastDay) {
+      const m = MONTHS.findIndex(x => new RegExp(`^(?:${x})$`, "i").test(lastDay[2] || lastDay[3])) + 1, md = `${pad(m)}-${pad(+(lastDay[1] || lastDay[4]))}`;
+      end = `${lastDay[5] || local.y}-${md}`; if (!lastDay[5] && end < local.ymd) end = `${local.y + 1}-${md}`;
+      if (!realDate(end)) { ask(`The date in “${raw}” does not exist. Please check it.`); continue; }
+      if (end < (from || local.ymd)) { ask(`The end date in “${raw}” has already passed.`); continue; }
+    }
     if (!repeatType && cut(word("(?:every|each)\\s+week|weekly"))) { ask(`Which day of the week for “${raw}”?`); continue; }
 
     // title: what is left, in the person's own words
@@ -282,7 +302,6 @@ export function parseText(text: string, people: Person[], now: Date, lists: Fami
     if (people.some(p => p.name.toLowerCase() === title.toLowerCase())) { ask(`What should I remind about in “${raw}”?`); continue; }
     title = (title + until).slice(0, 120);
     if (who.ask && !who.ids.length && !zone && !ownTz) notes.push(`“${who.ask}” is not in your planner yet, so I used your time. Add them under People, or write “India time”.`);
-    if (course) notes.push(`“${title}” will not stop by itself ${course[0].trim().replace(/^for/i, "after")}. Pause it under All tasks when it is finished.`);
     let confirm = false;
     if (!times.length) {                                   // no time given: did this family set one for it before?
       const known2 = learned.find(l => l.kind === "time" && l.key === learnKey(title));
@@ -308,7 +327,11 @@ export function parseText(text: string, people: Person[], now: Date, lists: Fami
       let on = date;
       if (!repeatType) on = passed(local.ymd) ? addDays(local.ymd, 1) : local.ymd;
       else if (repeatType === "once" && passed(on)) { ask(`That time has already passed for “${title}”. Which day do you want?`); continue; }
-      tasks.push({ title, notes: "", forPerson: forGuess, time, tz: ownTz, repeatType: repeatType || "once", date: repeatType === "once" || !repeatType ? on : "", days: repeatType === "weekly" ? days : [],
+      // a course of 5 days gives 5 days, so it starts tomorrow if today's time is over
+      const start = !limited || repeatType === "once" ? "" : from || (passed(local.ymd) ? addDays(local.ymd, 1) : local.ymd);
+      const until = !start ? "" : end || courseEnd(start, /^\d/.test(course![1]) ? Math.max(1, +course![1]) : COUNT[course![1].toLowerCase()], course![2].toLowerCase() as "day");
+      if (start && until < start) { ask(`Nothing is left to plan before the end date in “${raw}”.`); continue; }
+      tasks.push({ from: start, until, remindAlso: cat === "doctor" && (repeatType || "once") === "once" && before === null ? 1440 : 0, title, notes: "", forPerson: forGuess, time, tz: ownTz, repeatType: repeatType || "once", date: repeatType === "once" || !repeatType ? on : "", days: repeatType === "weekly" ? days : [],
         remindBefore: allowed(before ?? ({ medicine: 0, health: 0, doctor: 60, call: 10, bills: 1440 } as Record<string, number>)[cat] ?? 15), alertAfter: cat === "medicine" ? 30 : 0, notify, category: cat, confirm });
     }
   }
