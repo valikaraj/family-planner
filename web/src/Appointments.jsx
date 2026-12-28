@@ -29,9 +29,9 @@ export function Appointments({ onEdit, onFollowUp }) {
   const card = ({ t, at, zone }, i, isPast) => {
     const a = t.appt || EMPTY, mine = zoned(at, me.tz).ymd, date = new Intl.DateTimeFormat("en-US", { timeZone: me.tz, weekday: "short" }).format(at) + ", " + shortDay(mine);
     return <article key={t.id} className={`appt ${!isPast && i === 0 ? "next" : ""}`} style={t.active ? undefined : { opacity: .5 }}>
-      <div className="when">{!isPast && away(mine) && `${away(mine)} · `}{date} · {fmtTime(at, me.tz)}</div>
+      <div className="head"><span className="whose">{personName(S.people, t.forPerson)}</span><span className="when">{!isPast && away(mine) && `${away(mine)} · `}{date} · {fmtTime(at, me.tz)}</span></div>
       {zone !== me.tz && <div className="hint">{shortDay(t.repeat.date)}, {fmtTime(at, zone)} {t.tz ? "there" : `for ${personName(S.people, t.forPerson)}`}</div>}
-      <div className="ti"><b>{iconOf(t)} {t.title}</b> <span className="hint">· {personName(S.people, t.forPerson)}</span></div>
+      <div className="ti"><b>{iconOf(t)} {t.title}</b></div>
       {a.with && <div>With {a.with}</div>}
       {a.place && <div>📍 {a.place} · <a href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(a.place)}`} target="_blank" rel="noreferrer">Map</a></div>}
       {a.phone && <div>📞 <a href={`tel:${a.phone.replace(/[^\d+]/g, "")}`}>{a.phone}</a></div>}
