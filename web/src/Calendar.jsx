@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { addDays, agendaItem, fmtDay, localToUtc, occurrencesBetween, zoned } from "../../src/schedule.ts";
+import { addDays, agendaItem, fmtDay, isAppointment, localToUtc, occurrencesBetween, zoned } from "../../src/schedule.ts";
 import { DAYN, clockIn, iconOf } from "./format.js";
 import { usePlanner } from "./ui.jsx";
 
@@ -39,12 +39,13 @@ export default function Calendar({ onEdit }) {
         {DAYN.map(d => <div className="wd" key={d}>{d}</div>)}
         {Array.from({ length: blanks }, (_, i) => <div key={"b" + i} />)}
         {Array.from({ length: count }, (_, i) => {
-          const ymd = addDays(first, i), list = days.get(ymd) || [], icons = [...new Set(list.map(iconOf))];
-          return <button key={ymd} data-day={ymd} aria-pressed={ymd === picked} aria-label={`${fmtDay(ymd)}, ${list.length || "nothing"} planned`} className={`${ymd === today ? "today" : ""} ${list.some(x => x.appt) ? "has-appt" : ""}`} onClick={() => setPicked(ymd)}>
-            <span className="n">{i + 1}</span><span className="ic">{icons.slice(0, 3).join("")}</span>{list.length > 0 && <span className="more">{list.length}</span>}
+          const ymd = addDays(first, i), list = days.get(ymd) || [], visit = list.some(x => isAppointment(x.task));
+          return <button key={ymd} data-day={ymd} aria-pressed={ymd === picked} aria-label={`${fmtDay(ymd)}, ${list.length || "nothing"} planned${visit ? ", appointment" : ""}`} className={`${ymd === today ? "today" : ""} ${visit ? "has-appt" : ""}`} onClick={() => setPicked(ymd)}>
+            <span className="n">{i + 1}</span>
           </button>;
         })}
       </div>
+      <p className="hint" style={{ margin: "12px 0 0" }}><span className="key" /> Appointment. Tap any day to see everything planned.</p>
     </div>
     <div className="card" id="picked"><div className="day"><h3>{picked === today ? "Today · " : ""}{fmtDay(picked)}</h3>
       {items.map(it => <div className="item" key={it.taskId + it.ymd}><div className="t">{it.time}</div>

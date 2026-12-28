@@ -59,9 +59,13 @@ dialog::backdrop{background:#0006}
 .login form{margin-top:14px}.login form .btn{width:100%}.login a{color:var(--acc)}
 h2.s{font-size:20px}h2.m{font-size:22px;margin-bottom:6px}
 .cal{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px}.cal .wd{text-align:center;font-size:13px;color:var(--mute)}
-.cal button{border:2px solid transparent;background:var(--bg);border-radius:12px;min-height:64px;padding:4px 2px;cursor:pointer;display:flex;flex-direction:column;align-items:center;gap:2px;font-weight:700;line-height:1.2}
-.cal button[aria-pressed=true]{border-color:var(--acc)}.cal button.today .n{background:var(--acc);color:#fff;border-radius:99px;min-width:26px}.cal .n{padding:1px 5px;font-size:15px}
-.cal .has-appt{background:var(--soft)}.cal .ic{font-size:13px;letter-spacing:-1px}.cal .more{font-size:11px;color:var(--mute)}
+.cal button{border:2px solid transparent;background:var(--bg);border-radius:12px;min-height:48px;padding:4px 2px;cursor:pointer;display:grid;place-items:center;font-weight:700;line-height:1.2}
+.cal .n{padding:2px 7px;font-size:16px;border:2px solid transparent;border-radius:99px}.cal button.today .n{border-color:currentColor}
+.cal .has-appt,.key{background:var(--acc);color:light-dark(#fff,#1d1a22)}.cal button[aria-pressed=true]{border-color:var(--ink)}.key{display:inline-block;width:14px;height:14px;border-radius:5px;vertical-align:-2px;margin-right:4px}
 .appt{border:2px solid var(--line);border-radius:18px;padding:14px;margin-top:12px;display:grid;gap:6px;overflow-wrap:anywhere}.appt.next{border-color:var(--acc)}.appt .when{font:600 17px 'Fredoka';color:var(--acc)}.appt a{color:var(--acc)}.appt .said{background:var(--soft);border-radius:12px;padding:8px 12px;font-size:15px;white-space:pre-wrap}
 label.f textarea{resize:vertical}
 @media (max-width:600px){.tabs{display:grid;grid-template-columns:repeat(3,1fr);gap:4px}.tab{padding:8px 2px;font-size:14px;min-height:40px}.toast{bottom:78px;width:max-content}}
+/* iPhones make date and time boxes as wide as they like unless told not to, so they ran over the box beside them */
+label.f{grid-template-columns:minmax(0,1fr)}
+input[type=date],input[type=time]{-webkit-appearance:none;appearance:none;display:block;min-width:0;max-width:100%;text-align:left}
+input::-webkit-date-and-time-value{text-align:left;margin:0}
