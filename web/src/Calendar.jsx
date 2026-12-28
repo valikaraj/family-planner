@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { addDays, agendaItem, fmtDay, isAppointment, localToUtc, occurrencesBetween, zoned } from "../../src/schedule.ts";
 import { api } from "./api.js";
-import { DAYN, clockIn, iconOf } from "./format.js";
+import { DAYN, clockIn, iconOf, personName } from "./format.js";
 import { usePlanner } from "./ui.jsx";
 
 const split = ymd => ymd.split("-").map(Number);
@@ -14,6 +14,9 @@ export default function Calendar({ onEdit }) {
   const me = S.people.find(p => p.id === who), today = clockIn(me?.tz || "UTC").day;
   const [chosen, setChosen] = useState(null);              // null follows today, also past midnight
   const [small, setSmall] = useState(() => localStorage.getItem("pp-cal") === "week");
+  const [saved, setSaved] = useState(() => localStorage.getItem("pp-show") || "");   // whose tasks: a person, "all", or "" for this device's person
+  const show = saved === "all" || S.people.some(p => p.id === saved) ? saved : who;
+  const pickPerson = id => { const v = id === who ? "" : id; localStorage.setItem("pp-show", v); setSaved(v); };
   const picked = chosen || today, done = S.done || {};
   const first = small ? addDays(picked, -weekday(picked)) : picked.slice(0, 8) + "01", after = small ? addDays(first, 7) : moveMonth(first, 1);
 
@@ -22,12 +25,12 @@ export default function Calendar({ onEdit }) {
     if (!me) return out;
     const d = { people: S.people, tasks: S.tasks, done };
     for (const o of occurrencesBetween(d, localToUtc(...split(first), 0, 0, me.tz), localToUtc(...split(after), 0, 0, me.tz))) {
-      if (o.task.forPerson !== me.id && !o.task.notify.includes(me.id)) continue;
+      if (show !== "all" && o.task.forPerson !== show) continue;
       const { ymd } = zoned(o.at, me.tz);
       out.set(ymd, [...(out.get(ymd) || []), { task: o.task, ...agendaItem(d, me, o) }]);
     }
     return out;
-  }, [S.people, S.tasks, S.done, first, after, me]);
+  }, [S.people, S.tasks, S.done, first, after, me, show]);
   if (!me) return null;
 
   const shown = []; for (let d = first; d < after; d = addDays(d, 1)) shown.push(d);
@@ -36,9 +39,9 @@ export default function Calendar({ onEdit }) {
   const go = n => { const next = small ? addDays(picked, 7 * n) : moveMonth(picked, n); pick(!small && next.slice(0, 7) === today.slice(0, 7) ? today : next); };
   const resize = () => { localStorage.setItem("pp-cal", small ? "month" : "week"); setSmall(!small); };
   const mark = async (it, on) => {
-    const key = `${it.taskId}|${it.ymd}`, show = v => setS(s => { const next = { ...s.done }; if (v) next[key] = true; else delete next[key]; return { ...s, done: next }; });
-    show(on);
-    try { await api("/api/done", { taskId: it.taskId, ymd: it.ymd, done: on }); toast(on ? "Nice, marked done ✓" : "Unmarked"); } catch (e) { show(!on); toast(e.message); }
+    const key = `${it.taskId}|${it.ymd}`, put = v => setS(s => { const next = { ...s.done }; if (v) next[key] = true; else delete next[key]; return { ...s, done: next }; });
+    put(on);
+    try { await api("/api/done", { taskId: it.taskId, ymd: it.ymd, done: on }); toast(on ? "Nice, marked done ✓" : "Unmarked"); } catch (e) { put(!on); toast(e.message); }
   };
   const items = days.get(picked) || [], unit = small ? "week" : "month";
   const near = picked === today ? "Today · " : picked === addDays(today, 1) ? "Tomorrow · " : picked === addDays(today, -1) ? "Yesterday · " : "";
@@ -61,15 +64,18 @@ export default function Calendar({ onEdit }) {
         <button className="btn small ghost" id="calsize" onClick={resize}>{small ? "Show month" : "Show one week"}</button>
       </div>
     </div>
+    {S.people.length > 1 && <div className="names" role="group" aria-label="Whose tasks">
+      {[...S.people.map(p => [p.id, p.name]), ["all", "Everyone"]].map(([id, name]) => <button key={id} aria-pressed={id === show} onClick={() => pickPerson(id)}>{name}</button>)}
+    </div>}
     <div className="card" id="picked"><div className="day"><h3>{near}{fmtDay(picked)}</h3>
       {items.map(it => <div key={it.taskId + it.ymd} className={`item ${it.done ? "done" : ""} ${new Date(it.at) < Date.now() ? "past" : ""}`}>
         <input type="checkbox" checked={it.done} onChange={e => mark(it, e.target.checked)} aria-label={`Mark ${it.title} done`} />
         <div className="t">{it.time}</div>
         <div style={{ flex: 1, minWidth: 0 }}><div className="ti">{iconOf(it)} {it.title}</div>
-          <div className="sub">{[...it.otherTimes.map(o => `${o.time} ${o.zone ? "" : "for "}${o.name}`), it.details, it.notes].filter(Boolean).join(" · ")}</div></div>
+          <div className="sub">{[show === "all" && `👤 ${personName(S.people, it.task.forPerson)}`, ...it.otherTimes.map(o => `${o.time} ${o.zone ? "" : "for "}${o.name}`), it.details, it.notes].filter(Boolean).join(" · ")}</div></div>
         <button className="btn small ghost" aria-label={`Edit ${it.title}`} onClick={() => onEdit(it.task)}>Edit</button>
       </div>)}
-      {!items.length && <div className="empty">Nothing planned.</div>}
+      {!items.length && <div className="empty">Nothing planned{show === "all" || S.people.length < 2 ? "" : ` for ${personName(S.people, show)}`}.</div>}
     </div></div>
   </>;
 }

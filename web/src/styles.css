@@ -71,3 +71,6 @@ input[type=date],input[type=time]{-webkit-appearance:none;appearance:none;displa
 input::-webkit-date-and-time-value{text-align:left;margin:0}
 .cal button{min-height:42px}
 @media (max-width:600px){#picked .item{flex-wrap:nowrap;gap:8px}}
+.names{display:flex;gap:8px;flex-wrap:wrap;margin:0 0 14px}
+.names button{border:2px solid var(--line);background:var(--card);border-radius:99px;padding:7px 16px;min-height:42px;cursor:pointer;font-weight:700}
+.names button[aria-pressed=true]{background:var(--acc);border-color:var(--acc);color:light-dark(#fff,#1d1a22)}
